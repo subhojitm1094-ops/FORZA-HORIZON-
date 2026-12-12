@@ -72,6 +72,9 @@ class HorizonWebBridge(
         cameraMode = obj.optString("cameraMode", "CHASE"),
         headlightsOn = obj.optBoolean("headlightsOn", true),
         isNitroActive = obj.optBoolean("isNitroActive", false),
+        isDrifting = obj.optBoolean("isDrifting", false),
+        driftAngleDeg = obj.optInt("driftAngleDeg", 0),
+        antigravityEnabled = obj.optBoolean("antigravityEnabled", false),
       )
       mainHandler.post { onTelemetryUpdate(telemetry) }
     } catch (_: Exception) {
@@ -103,6 +106,10 @@ class HorizonWebBridge(
     evalJs("window.HorizonEngine && window.HorizonEngine.toggleHeadlights();")
   }
 
+  fun toggleAntigravity() {
+    evalJs("window.HorizonEngine && window.HorizonEngine.toggleAntigravity();")
+  }
+
   fun resetVehicle() {
     evalJs("window.HorizonEngine && window.HorizonEngine.resetVehicle();")
   }
@@ -125,6 +132,10 @@ class HorizonWebBridge(
 
   fun reloadSceneAssets() {
     evalJs("window.HorizonEngine && window.HorizonEngine.reloadAssets();")
+  }
+
+  fun skipRemoteLoading() {
+    evalJs("window.HorizonEngine && window.HorizonEngine.skipRemoteLoading();")
   }
 
   private fun evalJs(script: String) {

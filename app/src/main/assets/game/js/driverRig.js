@@ -35,28 +35,30 @@ export function seatRiggedDriverInCockpit(driverRoot, carRoot, seatAnchor = null
         carCenter.z - carSize.z * 0.04   // Slightly behind cabin center
       );
 
-  // Measure raw driver bounds and normalize scale to ~1.72m human stature
+  // Measure raw driver bounds and normalize scale to ~1.68m human stature
   driverRoot.updateMatrixWorld(true);
   const rawBox = new THREE.Box3().setFromObject(driverRoot);
   const rawSize = new THREE.Vector3();
-  rawBox.getSize(rawSize);
-  const rawHeight = Math.max(rawSize.y, 0.001);
+  if (!rawBox.isEmpty()) {
+    rawBox.getSize(rawSize);
+  }
+  const rawHeight = Number.isFinite(rawSize.y) && rawSize.y > 0.05 ? rawSize.y : 1.68;
   const desiredHeight = 1.68;
-  const scaleFactor = desiredHeight / rawHeight;
+  const scaleFactor = THREE.MathUtils.clamp(desiredHeight / rawHeight, 0.01, 20.0);
   driverRoot.scale.multiplyScalar(scaleFactor);
 
   // Re-measure after scaling and align pelvis/seat center
   driverRoot.updateMatrixWorld(true);
   const scaledBox = new THREE.Box3().setFromObject(driverRoot);
   const scaledCenter = new THREE.Vector3();
-  scaledBox.getCenter(scaledCenter);
-
-  // Position driver inside container so seated hips sit right at container origin
-  driverRoot.position.set(
-    -scaledCenter.x,
-    -scaledBox.min.y - 0.54, // Drop legs into footwell so pelvis sits on cushion
-    -scaledCenter.z
-  );
+  if (!scaledBox.isEmpty()) {
+    scaledBox.getCenter(scaledCenter);
+    driverRoot.position.set(
+      -scaledCenter.x,
+      -scaledBox.min.y - 0.54,
+      -scaledCenter.z
+    );
+  }
 
   // Collect skeleton bones across all skinned meshes
   const bones = [];

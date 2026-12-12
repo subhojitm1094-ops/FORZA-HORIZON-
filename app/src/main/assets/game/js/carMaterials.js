@@ -14,14 +14,12 @@ function createMetallicFlakeTextures() {
   }
   const size = 256;
 
-  // Normal canvas (micro-perturbed metallic flakes)
   const nCanvas = document.createElement('canvas');
   nCanvas.width = size;
   nCanvas.height = size;
   const nCtx = nCanvas.getContext('2d');
   const nImg = nCtx.createImageData(size, size);
 
-  // Roughness micro-variation canvas
   const rCanvas = document.createElement('canvas');
   rCanvas.width = size;
   rCanvas.height = size;
@@ -93,11 +91,105 @@ function createTireTreadMap() {
 }
 
 /**
+ * Classifies wheel nodes inside any custom car.glb into FL/FR/RL/RR quadrants
+ * and wraps each wheel mesh in a clean axle-centered pivot so suspension travel,
+ * front steering angle, wheel rotation, and antigravity wheel cant work cleanly.
+ */
+function buildCustomWheelRigs(carRoot, rawWheelMeshes) {
+  if (!rawWheelMeshes || rawWheelMeshes.length === 0) return [];
+
+  try {
+    carRoot.updateMatrixWorld(true);
+    const carBox = new THREE.Box3().setFromObject(carRoot);
+    if (carBox.isEmpty()) return [];
+    const carCenter = new THREE.Vector3();
+    carBox.getCenter(carCenter);
+
+    // Exclude SkinnedMeshes and child meshes whose ancestor is already in rawWheelMeshes
+    const rawSet = new Set(rawWheelMeshes);
+    const topLevelWheels = rawWheelMeshes.filter((m) => {
+      if (m.isSkinnedMesh) return false;
+      let p = m.parent;
+      while (p) {
+        if (rawSet.has(p)) return false;
+        p = p.parent;
+      }
+      return true;
+    });
+    if (topLevelWheels.length === 0) return [];
+
+    const buckets = { FL: [], FR: [], RL: [], RR: [] };
+    const meshBox = new THREE.Box3();
+    const meshCenter = new THREE.Vector3();
+
+    for (const mesh of topLevelWheels) {
+      meshBox.setFromObject(mesh);
+      if (meshBox.isEmpty()) continue;
+      meshBox.getCenter(meshCenter);
+      const localCenter = carRoot.worldToLocal(meshCenter.clone());
+      const localCarCenter = carRoot.worldToLocal(carCenter.clone());
+
+      const isFront = localCenter.z >= localCarCenter.z;
+      const isLeft = localCenter.x < localCarCenter.x;
+      const key = `${isFront ? 'F' : 'R'}${isLeft ? 'L' : 'R'}`;
+      buckets[key].push(mesh);
+    }
+
+    const rigs = [];
+    const order = ['FL', 'FR', 'RL', 'RR'];
+
+    for (let idx = 0; idx < order.length; idx++) {
+      const key = order[idx];
+      const meshes = buckets[key];
+      if (meshes.length === 0) continue;
+
+      const clusterBox = new THREE.Box3();
+      for (const m of meshes) clusterBox.expandByObject(m);
+      if (clusterBox.isEmpty()) continue;
+      const worldCenter = new THREE.Vector3();
+      clusterBox.getCenter(worldCenter);
+
+      const localPivotPos = carRoot.worldToLocal(worldCenter.clone());
+      const suspPivot = new THREE.Group();
+      suspPivot.name = `wheel_rig_${key}`;
+      suspPivot.position.copy(localPivotPos);
+
+      const cantGroup = new THREE.Group();
+      const spinGroup = new THREE.Group();
+      cantGroup.add(spinGroup);
+      suspPivot.add(cantGroup);
+      carRoot.add(suspPivot);
+      carRoot.updateMatrixWorld(true);
+
+      for (const m of meshes) {
+        spinGroup.attach(m);
+      }
+
+      rigs.push({
+        slot: key,
+        index: idx,
+        isFront: key.startsWith('F'),
+        isLeft: key.endsWith('L'),
+        baseY: localPivotPos.y,
+        suspPivot,
+        cantGroup,
+        spinGroup,
+      });
+    }
+
+    return rigs;
+  } catch (err) {
+    console.warn('[carMaterials] Skipping custom wheel rig extraction:', err);
+    return [];
+  }
+}
+
+/**
  * Classifies a mesh/material inside any GLB or procedural vehicle and upgrades it
  * to Unreal-grade MeshPhysicalMaterial (clearcoat 1.0, clearcoatRoughness 0.05,
  * metallic flakes, transmissive automotive glass, emissive headlights & brake lights).
  */
-export function upgradeCarMaterials(carRoot, { clearcoatEnabled = true } = {}) {
+export function upgradeCarMaterials(carRoot, { clearcoatEnabled = true, isProcedural = false } = {}) {
   const { normalMap: flakeNormal, roughnessMap: flakeRoughness } = createMetallicFlakeTextures();
   const tireBump = createTireTreadMap();
 
@@ -108,9 +200,11 @@ export function upgradeCarMaterials(carRoot, { clearcoatEnabled = true } = {}) {
     neonTrimMaterials: [],
     glassMaterials: [],
     wheelMeshes: [],
-    frontWheelPivots: [],
+    wheelRigs: [],
     steeringWheel: null,
   };
+
+  const oldMaterialsToDispose = new Set();
 
   carRoot.traverse((obj) => {
     if (!obj.isMesh) return;
@@ -119,26 +213,28 @@ export function upgradeCarMaterials(carRoot, { clearcoatEnabled = true } = {}) {
     obj.castShadow = true;
     obj.receiveShadow = true;
 
-    // Detect steering wheel for driver hand IK & visual turn
     if (name.includes('steer') && !handles.steeringWheel) {
       handles.steeringWheel = obj;
     }
 
-    // Detect wheel meshes
     if (
-      name.includes('wheel') ||
-      name.includes('tire') ||
-      name.includes('tyre') ||
-      name.includes('rim')
+      (name.includes('wheel') ||
+        name.includes('tire') ||
+        name.includes('tyre') ||
+        name.includes('rim') ||
+        name.includes('hub')) &&
+      !name.includes('steer') &&
+      !name.includes('well') &&
+      !name.includes('arch')
     ) {
-      if (!name.includes('steer')) {
-        handles.wheelMeshes.push(obj);
-      }
+      handles.wheelMeshes.push(obj);
     }
 
     const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
     const upgraded = materials.map((mat) => {
       if (!mat) return mat;
+      oldMaterialsToDispose.add(mat);
+
       const matName = `${obj.name || ''} ${mat.name || ''}`.toLowerCase();
       const baseColor = mat.color ? mat.color.clone() : new THREE.Color('#0E4E5A');
 
@@ -313,6 +409,18 @@ export function upgradeCarMaterials(carRoot, { clearcoatEnabled = true } = {}) {
     obj.material = Array.isArray(obj.material) ? upgraded : upgraded[0];
   });
 
+  // Dispose replaced source materials cleanly to free mobile GPU memory
+  for (const oldMat of oldMaterialsToDispose) {
+    if (oldMat && typeof oldMat.dispose === 'function') {
+      oldMat.dispose();
+    }
+  }
+
+  // Build re-centered axle/steering wheel rigs for custom GLB vehicles
+  if (!isProcedural && handles.wheelMeshes.length > 0) {
+    handles.wheelRigs = buildCustomWheelRigs(carRoot, handles.wheelMeshes);
+  }
+
   return handles;
 }
 
@@ -326,17 +434,17 @@ export function setCarClearcoatEnabled(handles, enabled) {
   }
 }
 
-export function updateCarLights(handles, { headlightsOn, braking, nitroActive }) {
+export function updateCarLights(handles, { headlightsOn, braking, nitroActive, antigravityEnabled = false }) {
   if (!handles) return;
-  const hlIntensity = headlightsOn ? (nitroActive ? 6.2 : 4.5) : 0.35;
+  const hlIntensity = headlightsOn ? (nitroActive || antigravityEnabled ? 6.4 : 4.5) : 0.35;
   for (const mat of handles.headlightMaterials) {
     mat.emissiveIntensity = hlIntensity;
   }
-  const brakeIntensity = braking ? 7.2 : (headlightsOn ? 2.1 : 0.6);
+  const brakeIntensity = braking ? 7.4 : (headlightsOn ? 2.1 : 0.6);
   for (const mat of handles.brakeLightMaterials) {
     mat.emissiveIntensity = brakeIntensity;
   }
-  const neonIntensity = nitroActive ? 6.8 : (headlightsOn ? 3.2 : 1.1);
+  const neonIntensity = antigravityEnabled ? 7.5 : (nitroActive ? 6.8 : (headlightsOn ? 3.2 : 1.1));
   for (const mat of handles.neonTrimMaterials) {
     mat.emissiveIntensity = neonIntensity;
   }

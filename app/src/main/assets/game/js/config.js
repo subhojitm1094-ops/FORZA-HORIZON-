@@ -1,12 +1,12 @@
 export const ASSET_MANIFEST = {
-  // User-picked files streamed natively from Android ContentResolver
+  // User-picked files streamed natively from Android ContentResolver (highest override priority)
   userEndpoints: {
     map: '/user-assets/map',
     car: '/user-assets/car',
     driver: '/user-assets/driver',
     sky: '/user-assets/sky',
   },
-  // Pre-bundled project asset paths matching user's exact filenames
+  // Pre-bundled local project asset paths (optional offline override)
   bundledEndpoints: {
     map: '/assets/forest dirt map with road.glb',
     car: '/assets/car.glb',
@@ -18,6 +18,12 @@ export const ASSET_MANIFEST = {
       '/assets/sky.png',
       '/assets/environment.hdr',
     ],
+  },
+  // Official GitHub Release V1.0.0 streaming 3D assets (streamed & cached automatically)
+  remoteReleaseEndpoints: {
+    map: 'https://github.com/subhojitm1094-ops/FORZA-HORIZON-/releases/download/V1.0.0/forest.dirt.map.with.road.glb',
+    car: 'https://github.com/subhojitm1094-ops/FORZA-HORIZON-/releases/download/V1.0.0/car.glb',
+    driver: 'https://github.com/subhojitm1094-ops/FORZA-HORIZON-/releases/download/V1.0.0/3d.Model.with.rigged.glb',
   },
   dracoDecoderPath: 'https://www.gstatic.com/draco/versioned/decoders/1.5.7/',
 };
@@ -37,10 +43,10 @@ export const ATMOSPHERE_PRESETS = {
     hemiGround: '#101D17',
     hemiIntensity: 0.95,
     fogColor: '#122230',
-    fogDensity: 0.0052,
+    fogDensity: 0.0046,
     exposure: 1.12,
-    bloomStrength: 0.52,
-    bloomThreshold: 0.86,
+    bloomStrength: 0.54,
+    bloomThreshold: 0.85,
     bloomRadius: 0.58,
   },
   GOLDEN_DAWN: {
@@ -57,7 +63,7 @@ export const ATMOSPHERE_PRESETS = {
     hemiGround: '#1F2E1E',
     hemiIntensity: 1.15,
     fogColor: '#3D5663',
-    fogDensity: 0.0038,
+    fogDensity: 0.0034,
     exposure: 1.08,
     bloomStrength: 0.36,
     bloomThreshold: 0.92,
@@ -75,13 +81,13 @@ export const ATMOSPHERE_PRESETS = {
     sunAzimuthDeg: 300,
     hemiSky: '#23597A',
     hemiGround: '#071012',
-    hemiIntensity: 0.62,
+    hemiIntensity: 0.65,
     fogColor: '#071521',
-    fogDensity: 0.0068,
+    fogDensity: 0.0062,
     exposure: 1.22,
-    bloomStrength: 0.72,
-    bloomThreshold: 0.76,
-    bloomRadius: 0.65,
+    bloomStrength: 0.74,
+    bloomThreshold: 0.75,
+    bloomRadius: 0.66,
   },
 };
 

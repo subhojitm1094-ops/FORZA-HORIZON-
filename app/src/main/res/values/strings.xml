@@ -36,4 +36,7 @@
     <string name="controls_throttle">Throttle / Overdrive</string>
     <string name="controls_nitro">Neon Overdrive Boost</string>
     <string name="controls_handbrake">Drift Handbrake</string>
+    <string name="hud_antigravity">Toggle Antigravity Mode</string>
+    <string name="hud_antigravity_active">ANTIGRAVITY</string>
+    <string name="hud_neon_drift">NEON DRIFT</string>
 </resources>

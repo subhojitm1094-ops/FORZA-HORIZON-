@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Highlight
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,6 +81,7 @@ fun DrivingHudOverlay(
   onNitro: (Boolean) -> Unit,
   onCycleCamera: () -> Unit,
   onToggleHeadlights: () -> Unit,
+  onToggleAntigravity: () -> Unit,
   onResetVehicle: () -> Unit,
   onOpenControlPanel: () -> Unit,
   onToggleFullscreen: () -> Unit,
@@ -158,6 +160,14 @@ fun DrivingHudOverlay(
           testTag = "hud_camera_button",
         )
         HudActionButton(
+          icon = Icons.Rounded.RocketLaunch,
+          contentDescription = stringResource(id = R.string.hud_antigravity),
+          isActive = telemetry.antigravityEnabled,
+          activeColor = Color(0xFFC84BFF),
+          onClick = onToggleAntigravity,
+          testTag = "hud_antigravity_button",
+        )
+        HudActionButton(
           icon = Icons.Rounded.Highlight,
           contentDescription = stringResource(id = R.string.hud_headlights),
           isActive = telemetry.headlightsOn,
@@ -228,11 +238,48 @@ fun DrivingHudOverlay(
         }
       }
 
-      // Center Tachometer & Speedometer Cluster
-      SpeedometerCluster(
-        telemetry = telemetry,
+      // Center Tachometer, Drift/Antigravity Status & Speedometer Cluster
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.align(Alignment.BottomCenter),
-      )
+      ) {
+        if (telemetry.isDrifting || telemetry.antigravityEnabled) {
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (telemetry.antigravityEnabled) {
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(Color(0x38C84BFF))
+                  .border(1.dp, Color(0xFFC84BFF), RoundedCornerShape(8.dp))
+                  .padding(horizontal = 10.dp, vertical = 3.dp),
+              ) {
+                Text(
+                  text = stringResource(id = R.string.hud_antigravity_active),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = Color(0xFFE9A8FF),
+                )
+              }
+            }
+            if (telemetry.isDrifting) {
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(NeonAmber.copy(alpha = 0.28f))
+                  .border(1.dp, NeonAmber, RoundedCornerShape(8.dp))
+                  .padding(horizontal = 10.dp, vertical = 3.dp),
+              ) {
+                Text(
+                  text = "${stringResource(id = R.string.hud_neon_drift)} ${telemetry.driftAngleDeg}°",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = NeonAmber,
+                )
+              }
+            }
+          }
+        }
+        SpeedometerCluster(telemetry = telemetry)
+      }
 
       // Right Pedal & Overdrive Cluster
       Row(
@@ -335,6 +382,7 @@ private fun HudActionButton(
   isActive: Boolean,
   onClick: () -> Unit,
   testTag: String,
+  activeColor: Color = NeonCyan,
 ) {
   IconButton(
     onClick = onClick,
@@ -342,11 +390,11 @@ private fun HudActionButton(
       .size(48.dp)
       .clip(RoundedCornerShape(12.dp))
       .background(
-        if (isActive) NeonCyan.copy(alpha = 0.22f) else SlateGlassSurface.copy(alpha = 0.82f),
+        if (isActive) activeColor.copy(alpha = 0.24f) else SlateGlassSurface.copy(alpha = 0.82f),
       )
       .border(
         width = 1.dp,
-        color = if (isActive) NeonCyan else SlateBorder,
+        color = if (isActive) activeColor else SlateBorder,
         shape = RoundedCornerShape(12.dp),
       )
       .testTag(testTag),
@@ -354,7 +402,7 @@ private fun HudActionButton(
     Icon(
       imageVector = icon,
       contentDescription = contentDescription,
-      tint = if (isActive) NeonCyan else TextPrimary,
+      tint = if (isActive) activeColor else TextPrimary,
       modifier = Modifier.size(22.dp),
     )
   }

@@ -86,6 +86,8 @@ fun HorizonForestApp(
   val isFullscreen by viewModel.isFullscreen.collectAsStateWithLifecycle()
   val isControlPanelOpen by viewModel.isControlPanelOpen.collectAsStateWithLifecycle()
   val activeDrawerTab by viewModel.activeDrawerTab.collectAsStateWithLifecycle()
+  val webViewRecoveryGen by viewModel.webViewRecoveryGen.collectAsStateWithLifecycle()
+  val safeModeProcedural by viewModel.safeModeProcedural.collectAsStateWithLifecycle()
 
   val interceptor = remember(context) { viewModel.getOrCreateInterceptor(context) }
   var pendingSlot by remember { mutableStateOf<AssetSlot?>(null) }
@@ -113,6 +115,8 @@ fun HorizonForestApp(
       HorizonWebView(
         interceptor = interceptor,
         bridge = viewModel.bridge,
+        recoveryGeneration = webViewRecoveryGen,
+        safeModeProcedural = safeModeProcedural,
         modifier = Modifier.fillMaxSize(),
       )
 
@@ -129,6 +133,7 @@ fun HorizonForestApp(
           onNitro = viewModel::setNitro,
           onCycleCamera = viewModel::cycleCamera,
           onToggleHeadlights = viewModel::toggleHeadlights,
+          onToggleAntigravity = viewModel::toggleAntigravity,
           onResetVehicle = viewModel::resetVehicle,
           onOpenControlPanel = { viewModel.setControlPanelOpen(true) },
           onToggleFullscreen = viewModel::toggleFullscreen,
@@ -166,6 +171,7 @@ fun HorizonForestApp(
       LoadingScreenOverlay(
         loadingState = loadingState,
         onRetry = viewModel::reloadSceneWithCurrentAssets,
+        onSkipRemote = viewModel::skipRemoteLoadingAndPlayNow,
       )
 
       // Enforce Mobile Landscape Orientation with clean Portrait Overlay

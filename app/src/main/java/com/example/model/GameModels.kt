@@ -7,9 +7,9 @@ enum class AssetSlot(
   val defaultFilename: String,
   val mimeFilters: Array<String>,
 ) {
-  MAP("map", "forest dirt map with road.glb", arrayOf("model/gltf-binary", "application/octet-stream", "*/*")),
+  MAP("map", "forest.dirt.map.with.road.glb", arrayOf("model/gltf-binary", "application/octet-stream", "*/*")),
   CAR("car", "car.glb", arrayOf("model/gltf-binary", "application/octet-stream", "*/*")),
-  DRIVER("driver", "3d Model with rigged.glb", arrayOf("model/gltf-binary", "application/octet-stream", "*/*")),
+  DRIVER("driver", "3d.Model.with.rigged.glb", arrayOf("model/gltf-binary", "application/octet-stream", "*/*")),
   SKY("sky", "sky.hdr / .jpg / .png", arrayOf("image/*", "application/octet-stream", "*/*")),
 }
 
@@ -52,6 +52,9 @@ data class TelemetryState(
   val cameraMode: String = "CHASE",
   val headlightsOn: Boolean = true,
   val isNitroActive: Boolean = false,
+  val isDrifting: Boolean = false,
+  val driftAngleDeg: Int = 0,
+  val antigravityEnabled: Boolean = false,
 ) {
   val gearLabel: String
     get() = when {

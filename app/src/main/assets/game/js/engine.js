@@ -7,7 +7,9 @@ import { HorizonAssetLoader } from './assetLoader.js';
 import { upgradeCarMaterials, setCarClearcoatEnabled, updateCarLights } from './carMaterials.js';
 import { seatRiggedDriverInCockpit, animateDriverInCockpit, applyDriverSeatOffset } from './driverRig.js';
 import { buildProceduralForestWorld, buildProceduralHeroCar, buildProceduralDriver } from './proceduralFallback.js';
+import { TerrainCollider } from './terrainCollider.js';
 import { VehiclePhysics } from './physics.js';
+import { NeonOverdriveEffects } from './effects.js';
 
 function notifyAndroid(method, payload) {
   try {
@@ -19,6 +21,36 @@ function notifyAndroid(method, payload) {
   }
 }
 
+/**
+ * Recursively disposes geometries, materials, and textures on reload to prevent
+ * mobile WebView GPU memory leaks across 100MB+ GLB asset swaps.
+ */
+function disposeObject3D(root) {
+  if (!root) return;
+  const textures = new Set();
+  const materials = new Set();
+  const geometries = new Set();
+
+  root.traverse((obj) => {
+    if (obj.geometry) geometries.add(obj.geometry);
+    if (obj.material) {
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (!m) continue;
+        materials.add(m);
+        for (const key of Object.keys(m)) {
+          const val = m[key];
+          if (val && val.isTexture) textures.add(val);
+        }
+      }
+    }
+  });
+
+  for (const t of textures) t.dispose();
+  for (const m of materials) m.dispose();
+  for (const g of geometries) g.dispose();
+}
+
 class HorizonForestEngine {
   constructor() {
     this.container = document.getElementById('viewport');
@@ -28,7 +60,7 @@ class HorizonForestEngine {
       62,
       window.innerWidth / Math.max(1, window.innerHeight),
       0.15,
-      900
+      1200
     );
 
     this.renderer = new THREE.WebGLRenderer({
@@ -36,7 +68,8 @@ class HorizonForestEngine {
       powerPreference: 'high-performance',
       stencil: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    // Cap DPR at 1.5 for smooth 60fps on high-DPI mobile landscape displays with 388MB GLB scenes
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
@@ -48,7 +81,9 @@ class HorizonForestEngine {
     this.environment = new EnvironmentController(this.renderer, this.scene);
     this.postProcessing = new PostProcessingPipeline(this.renderer, this.scene, this.camera);
     this.assetLoader = new HorizonAssetLoader();
-    this.physics = new VehiclePhysics();
+    this.terrainCollider = new TerrainCollider();
+    this.physics = new VehiclePhysics(this.terrainCollider);
+    this.neonEffects = new NeonOverdriveEffects(this.scene);
 
     // Smooth OrbitControls for ORBIT Showroom camera mode
     this.orbitControls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -72,9 +107,11 @@ class HorizonForestEngine {
     this.carHandles = null;
     this.driverRig = null;
     this.proceduralCarMeta = null;
+    this.proceduralWheelBaseY = [0.39, 0.39, 0.41, 0.41];
     this.fireflies = null;
     this.headlightSpots = [];
     this.tailGlowLight = null;
+    this._wheelCantAngle = 0;
 
     this.controls = {
       throttle: 0,
@@ -105,24 +142,30 @@ class HorizonForestEngine {
   }
 
   async init() {
-    await this.loadSceneAssets();
+    const params = new URLSearchParams(window.location.search);
+    const safeMode = params.get('safeMode') === '1';
+    await this.loadSceneAssets({ allowRemoteRelease: !safeMode });
     this._running = true;
     this._lastTime = performance.now();
     requestAnimationFrame((t) => this._loop(t));
   }
 
-  async loadSceneAssets() {
+  async loadSceneAssets({ allowRemoteRelease = true } = {}) {
     this._clearSceneObjects();
 
-    const loaded = await this.assetLoader.loadAllAvailableAssets((progress) => {
-      notifyAndroid('onLoadProgress', progress);
-    });
+    const loaded = await this.assetLoader.loadAllAvailableAssets(
+      this.renderer,
+      (progress) => {
+        notifyAndroid('onLoadProgress', progress);
+      },
+      { allowRemoteRelease }
+    );
     this.assetModes = loaded.modes;
 
     // 1. Sky / HDRI Environment -> PMREM
     if (loaded.skyUrl) {
       notifyAndroid('onLoadProgress', {
-        percent: 84,
+        percent: 85,
         stage: 'ENVIRONMENT',
         detail: 'Baking PMREM sky reflections...',
       });
@@ -137,56 +180,79 @@ class HorizonForestEngine {
       this.environment.clearCustomSky();
     }
 
-    // 2. Open-World Forest Map (Custom GLB or Procedural Fallback)
+    // 2. Open-World Forest Road Terrain (GitHub Release GLB or Offline Procedural Fallback)
     if (loaded.mapGltf) {
+      notifyAndroid('onLoadProgress', {
+        percent: 87,
+        stage: 'COLLISION',
+        detail: 'Building spatial road collider for forest terrain...',
+      });
       const mapRoot = loaded.mapGltf.scene;
       mapRoot.traverse((obj) => {
         if (obj.isMesh) {
           obj.receiveShadow = true;
-          obj.castShadow = true;
+          // Limit shadow casting on massive terrain triangles to keep mobile GPU fast
+          const name = (obj.name || '').toLowerCase();
+          obj.castShadow = name.includes('tree') || name.includes('trunk') || name.includes('rock') || name.includes('post');
         }
       });
       this.worldContainer.add(mapRoot);
-      this.physics.setCustomTerrainRoot(mapRoot);
+      this.terrainCollider.buildFromCustomMap(mapRoot);
       this.fireflies = null;
     } else {
       const { worldGroup, fireflies } = buildProceduralForestWorld();
       this.worldContainer.add(worldGroup);
       this.fireflies = fireflies;
-      this.physics.setCustomTerrainRoot(null);
+      this.terrainCollider.clear();
     }
 
-    // 3. Hero Vehicle (Custom car.glb or Composite Procedural GT-R) + Automatic PBR Upgrade
+    // 3. Hero Vehicle (GitHub Release car.glb or Offline Procedural GT-R) + Automatic PBR Upgrade
     notifyAndroid('onLoadProgress', {
-      percent: 89,
+      percent: 90,
       stage: 'MATERIALS',
-      detail: 'Upgrading Clearcoat 1.0, metallic flakes & glass transmission...',
+      detail: 'Upgrading Clearcoat 1.0, metallic flakes & 4-wheel rigs...',
     });
 
     let seatAnchor = null;
+    let isProceduralCar = false;
     if (loaded.carGltf) {
       this.carRoot = loaded.carGltf.scene;
       this.proceduralCarMeta = null;
-      // Normalize custom car scale to ~4.65m sports car length and ground wheels at y=0
+
+      // Normalize custom car scale to ~4.65m realistic sports car length and ground wheels cleanly at y=0
+      this.carRoot.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(this.carRoot);
       const size = new THREE.Vector3();
       const center = new THREE.Vector3();
       box.getSize(size);
       box.getCenter(center);
+
       const maxHorizontal = Math.max(size.x, size.z, 0.001);
-      if (maxHorizontal > 8.5 || maxHorizontal < 2.2) {
+      if (maxHorizontal > 8.0 || maxHorizontal < 2.2) {
         const norm = 4.65 / maxHorizontal;
         this.carRoot.scale.multiplyScalar(norm);
         this.carRoot.updateMatrixWorld(true);
         box.setFromObject(this.carRoot);
+        box.getSize(size);
         box.getCenter(center);
       }
+
+      // If car.glb was authored along X axis instead of +Z forward, rotate smoothly so front faces +Z
+      if (size.x > size.z * 1.25) {
+        this.carRoot.rotation.y = Math.PI / 2;
+        this.carRoot.updateMatrixWorld(true);
+        box.setFromObject(this.carRoot);
+        box.getCenter(center);
+      }
+
       this.carRoot.position.set(-center.x, -box.min.y, -center.z);
 
       const wrapper = new THREE.Group();
+      wrapper.name = 'CustomHeroCarWrapper';
       wrapper.add(this.carRoot);
       this.carRoot = wrapper;
     } else {
+      isProceduralCar = true;
       const built = buildProceduralHeroCar();
       this.carRoot = built.carRoot;
       this.proceduralCarMeta = built;
@@ -195,13 +261,14 @@ class HorizonForestEngine {
 
     this.carHandles = upgradeCarMaterials(this.carRoot, {
       clearcoatEnabled: this.graphicsConfig.clearcoatEnabled,
+      isProcedural: isProceduralCar,
     });
     this._attachVehicleLights(this.carRoot);
     this.carContainer.add(this.carRoot);
 
     // 4. Seat Rigged Driver Character Inside Cockpit
     notifyAndroid('onLoadProgress', {
-      percent: 93,
+      percent: 94,
       stage: 'RIGGING',
       detail: 'Seating rigged driver in cockpit & aligning steering hands...',
     });
@@ -213,8 +280,10 @@ class HorizonForestEngine {
       this.driverRig = buildProceduralDriver(this.carRoot, anchor);
     }
 
-    // Place vehicle at spawn point and snap camera behind car
+    // Spawn cleanly onto road surface & attach Neon Underglow + Speed Trails
+    this.physics.resetToSpawn();
     this.physics.step(0.016, this.controls, this.carContainer);
+    this.neonEffects.attachToCar(this.carContainer);
     this._snapCameraImmediate();
 
     // 5. GPU Shader Warmup & PMREM Compilation
@@ -244,27 +313,33 @@ class HorizonForestEngine {
   _attachVehicleLights(carRoot) {
     this.headlightSpots = [];
     for (const side of [-1, 1]) {
-      const spot = new THREE.SpotLight('#D2FAFF', 22, 68, Math.PI * 0.25, 0.55, 1.35);
+      const spot = new THREE.SpotLight('#D2FAFF', 24, 72, Math.PI * 0.26, 0.55, 1.35);
       spot.position.set(side * 0.72, 0.74, 2.35);
       const target = new THREE.Object3D();
-      target.position.set(side * 1.1, 0.0, 26);
+      target.position.set(side * 1.1, 0.0, 28);
       carRoot.add(target);
       spot.target = target;
       carRoot.add(spot);
       this.headlightSpots.push(spot);
     }
 
-    this.tailGlowLight = new THREE.PointLight('#FF1A2B', 3.2, 8.5, 1.8);
+    this.tailGlowLight = new THREE.PointLight('#FF1A2B', 3.4, 9.0, 1.8);
     this.tailGlowLight.position.set(0, 0.72, -2.55);
     carRoot.add(this.tailGlowLight);
   }
 
   _clearSceneObjects() {
     while (this.worldContainer.children.length > 0) {
-      this.worldContainer.remove(this.worldContainer.children[0]);
+      const child = this.worldContainer.children[0];
+      this.worldContainer.remove(child);
+      disposeObject3D(child);
     }
     while (this.carContainer.children.length > 0) {
-      this.carContainer.remove(this.carContainer.children[0]);
+      const child = this.carContainer.children[0];
+      this.carContainer.remove(child);
+      if (child !== this.neonEffects.carGlowGroup) {
+        disposeObject3D(child);
+      }
     }
     this.carRoot = null;
     this.carHandles = null;
@@ -284,14 +359,14 @@ class HorizonForestEngine {
 
   _updateCamera(dt) {
     const mode = CAMERA_MODES[this.cameraModeIndex];
-    const speedRatio = Math.min(1, Math.abs(this.physics.speed) / 55);
+    const speedRatio = Math.min(1, Math.abs(this.physics.speed) / 58);
 
-    // Dynamic FOV kick during acceleration & Neon Overdrive boost
+    // Dynamic FOV kick during acceleration, Neon Drift Boost, & Antigravity hover
     const targetFov = mode === 'COCKPIT'
       ? 68 + speedRatio * 7
       : mode === 'ORBIT'
         ? 50
-        : 60 + speedRatio * 12 + (this.physics.isNitroActive ? 8 : 0);
+        : 60 + speedRatio * 13 + (this.physics.isNitroActive ? 9 : 0) + (this.physics.antigravityEnabled ? 4 : 0);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-6 * dt));
       this.camera.updateProjectionMatrix();
@@ -315,7 +390,6 @@ class HorizonForestEngine {
     this._worldQuat.copy(this.carContainer.quaternion);
 
     if (mode === 'COCKPIT') {
-      // Eye-level inside driver helmet looking over steering wheel & hood
       this._localOffset.set(-0.38, 1.18, -0.14).applyQuaternion(this._worldQuat);
       this._desiredPos.copy(this.carContainer.position).add(this._localOffset);
 
@@ -341,19 +415,19 @@ class HorizonForestEngine {
       return;
     }
 
-    // Default CHASE camera with smooth Unreal-style spring damping
-    const pullBack = -6.4 - speedRatio * 1.6 - (this.physics.isNitroActive ? 0.8 : 0);
-    const height = 2.55 + speedRatio * 0.28;
-    const lateralSwing = -this.physics.steerAngle * 1.35;
+    // Forza Horizon-style spring-damped chase camera with drift swing-out
+    const pullBack = -6.3 - speedRatio * 1.75 - (this.physics.isNitroActive ? 0.9 : 0);
+    const height = 2.48 + speedRatio * 0.30 + (this.physics.antigravityEnabled ? 0.25 : 0);
+    const driftSwing = -this.physics.steerAngle * 1.35 - (this.physics.lateralSpeed * 0.085);
 
-    this._localOffset.set(lateralSwing, height, pullBack).applyQuaternion(this._worldQuat);
+    this._localOffset.set(driftSwing, height, pullBack).applyQuaternion(this._worldQuat);
     this._desiredPos.copy(this.carContainer.position).add(this._localOffset);
 
-    this._localOffset.set(0, 1.18, 4.2).applyQuaternion(this._worldQuat);
+    this._localOffset.set(0, 1.15, 4.4).applyQuaternion(this._worldQuat);
     this._desiredLook.copy(this.carContainer.position).add(this._localOffset);
 
-    const posAlpha = 1 - Math.exp(-7.5 * dt);
-    const lookAlpha = 1 - Math.exp(-11.0 * dt);
+    const posAlpha = 1 - Math.exp(-7.8 * dt);
+    const lookAlpha = 1 - Math.exp(-11.5 * dt);
     this._camPos.lerp(this._desiredPos, posAlpha);
     this._camLook.lerp(this._desiredLook, lookAlpha);
 
@@ -373,62 +447,94 @@ class HorizonForestEngine {
     return merged;
   }
 
-  _loop(now) {
-    if (!this._running) return;
-    requestAnimationFrame((t) => this._loop(t));
+  _animateWheelsAndSuspension(dt) {
+    // Futuristic hover wheel cant angle when Antigravity mode is engaged
+    const targetCant = this.physics.antigravityEnabled ? 0.85 : 0.0;
+    this._wheelCantAngle += (targetCant - this._wheelCantAngle) * (1 - Math.exp(-9 * dt));
 
-    const dt = Math.min((now - this._lastTime) / 1000, 0.05);
-    this._lastTime = now;
-
-    // 1. Physics integration
-    const activeControls = this._mergeKeyboardControls();
-    this.physics.step(dt, activeControls, this.carContainer);
-
-    // 2. Animate wheels, steering wheel, emissive brake/headlights, and seated driver IK
     if (this.proceduralCarMeta) {
-      for (const pivot of this.proceduralCarMeta.frontPivots) {
-        pivot.rotation.y = this.physics.steerAngle;
+      const { frontPivots, spinGroups, steeringWheel } = this.proceduralCarMeta;
+      // Front wheels steer
+      for (let i = 0; i < frontPivots.length; i++) {
+        frontPivots[i].rotation.y = this.physics.steerAngle;
       }
-      for (const wheel of this.proceduralCarMeta.spinGroups) {
-        wheel.rotation.x = this.physics.wheelSpin;
+      // All 4 wheels spin, move along 4-wheel raycast suspension travel, and cant in Antigravity mode
+      for (let i = 0; i < spinGroups.length; i++) {
+        const pivot = spinGroups[i].parent;
+        if (pivot) {
+          pivot.position.y = this.proceduralWheelBaseY[i] + this.physics.wheelVerticalOffsets[i];
+          const isLeft = i % 2 === 0;
+          pivot.rotation.z = isLeft ? this._wheelCantAngle : -this._wheelCantAngle;
+        }
+        spinGroups[i].rotation.x = this.physics.wheelSpin;
       }
-      if (this.proceduralCarMeta.steeringWheel) {
-        this.proceduralCarMeta.steeringWheel.rotation.z = -this.physics.steerAngle * 2.2;
+      if (steeringWheel) {
+        steeringWheel.rotation.z = -this.physics.steerAngle * 2.2;
       }
     } else if (this.carHandles) {
-      for (const w of this.carHandles.wheelMeshes) {
-        w.rotation.x = this.physics.wheelSpin;
+      // Custom GitHub Release car.glb extracted 4-wheel rigs
+      const rigs = this.carHandles.wheelRigs;
+      if (rigs && rigs.length > 0) {
+        for (const rig of rigs) {
+          const offset = this.physics.wheelVerticalOffsets[rig.index] || 0;
+          rig.suspPivot.position.y = rig.baseY + offset;
+          rig.suspPivot.rotation.y = rig.isFront ? this.physics.steerAngle : 0;
+          rig.cantGroup.rotation.z = rig.isLeft ? this._wheelCantAngle : -this._wheelCantAngle;
+          rig.spinGroup.rotation.x = this.physics.wheelSpin;
+        }
+      } else {
+        for (const w of this.carHandles.wheelMeshes) {
+          w.rotation.x = this.physics.wheelSpin;
+        }
       }
       if (this.carHandles.steeringWheel) {
         this.carHandles.steeringWheel.rotation.z = -this.physics.steerAngle * 2.2;
       }
     }
+  }
+
+  _loop(now) {
+    if (!this._running) return;
+    requestAnimationFrame((t) => this._loop(t));
+
+    const dt = Math.min((now - this._lastTime) / 1000, 0.045);
+    this._lastTime = now;
+
+    // 1. Forza 4-wheel raycast suspension & drift physics integration
+    const activeControls = this._mergeKeyboardControls();
+    this.physics.step(dt, activeControls, this.carContainer);
+
+    // 2. Animate 4-wheel suspension travel, steering angle, spin, lights, driver IK, & Neon FX
+    this._animateWheelsAndSuspension(dt);
 
     updateCarLights(this.carHandles, {
       headlightsOn: this.headlightsOn,
       braking: this.physics.isBraking,
       nitroActive: this.physics.isNitroActive,
+      antigravityEnabled: this.physics.antigravityEnabled,
     });
     for (const spot of this.headlightSpots) {
-      spot.intensity = this.headlightsOn ? (this.physics.isNitroActive ? 34 : 22) : 0;
+      spot.intensity = this.headlightsOn ? (this.physics.isNitroActive ? 36 : 24) : 0;
     }
     if (this.tailGlowLight) {
-      this.tailGlowLight.intensity = this.physics.isBraking ? 9.5 : (this.headlightsOn ? 3.2 : 0.4);
+      this.tailGlowLight.intensity = this.physics.isBraking ? 9.5 : (this.headlightsOn ? 3.4 : 0.4);
     }
 
     animateDriverInCockpit(
       this.driverRig,
       this.physics.steerAngle / 0.55,
-      Math.min(1, Math.abs(this.physics.speed) / 45),
+      Math.min(1, Math.abs(this.physics.speed) / 48),
       now * 0.001
     );
 
-    // 3. Subtle atmospheric drift on forest fireflies
+    this.neonEffects.update(dt, this.carContainer, this.physics);
+
+    // 3. Subtle atmospheric drift on procedural forest fireflies
     if (this.fireflies) {
       this.fireflies.position.y = Math.sin(now * 0.0007) * 0.45;
     }
 
-    // 4. Track directional shadow cascade frustum around vehicle & update camera
+    // 4. Track directional shadow frustum around vehicle & update camera
     this.environment.updateShadowAnchor(this.carContainer.position);
     this._updateCamera(dt);
 
@@ -457,6 +563,9 @@ class HorizonForestEngine {
         cameraMode: CAMERA_MODES[this.cameraModeIndex],
         headlightsOn: this.headlightsOn,
         isNitroActive: this.physics.isNitroActive,
+        isDrifting: this.physics.isDrifting,
+        driftAngleDeg: this.physics.driftAngleDeg,
+        antigravityEnabled: this.physics.antigravityEnabled,
       });
     }
   }
@@ -465,7 +574,7 @@ class HorizonForestEngine {
     window.addEventListener('resize', () => {
       const w = window.innerWidth;
       const h = Math.max(1, window.innerHeight);
-      const pr = Math.min(window.devicePixelRatio || 1, 1.75);
+      const pr = Math.min(window.devicePixelRatio || 1, 1.5);
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setPixelRatio(pr);
@@ -477,7 +586,11 @@ class HorizonForestEngine {
       this.keyState[e.code] = true;
       if (e.code === 'KeyC') this.cycleCamera();
       if (e.code === 'KeyL') this.toggleHeadlights();
-      if (e.code === 'KeyR') this.physics.resetToSpawn();
+      if (e.code === 'KeyG') this.physics.toggleAntigravity();
+      if (e.code === 'KeyR') {
+        this.physics.resetToSpawn();
+        this.neonEffects.resetTrails(this.carContainer.position);
+      }
     });
 
     window.addEventListener('keyup', (e) => {
@@ -535,15 +648,21 @@ class HorizonForestEngine {
       cycleCamera: () => this.cycleCamera(),
       setCameraMode: (mode) => {
         const idx = CAMERA_MODES.indexOf(mode);
-        if (idx >= 0) {
-          this.cameraModeIndex = idx;
-        }
+        if (idx >= 0) this.cameraModeIndex = idx;
       },
       toggleHeadlights: () => this.toggleHeadlights(),
-      resetVehicle: () => this.physics.resetToSpawn(),
+      toggleAntigravity: () => this.physics.toggleAntigravity(),
+      setAntigravity: (enabled) => this.physics.setAntigravity(enabled),
+      resetVehicle: () => {
+        this.physics.resetToSpawn();
+        this.neonEffects.resetTrails(this.carContainer.position);
+      },
       updateGraphicsConfig: (cfg) => this.applyGraphicsConfig(cfg),
       setDriverSeatOffset: (dx, dy, dz) => applyDriverSeatOffset(this.driverRig, dx, dy, dz),
-      reloadAssets: () => this.loadSceneAssets(),
+      reloadAssets: () => this.loadSceneAssets({ allowRemoteRelease: true }),
+      skipRemoteLoading: () => {
+        this.assetLoader.requestSkipRemote();
+      },
     };
   }
 }

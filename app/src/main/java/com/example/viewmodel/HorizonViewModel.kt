@@ -47,6 +47,12 @@ class HorizonViewModel : ViewModel() {
   private val _activeDrawerTab = MutableStateFlow(ControlDrawerTab.RENDERING)
   val activeDrawerTab: StateFlow<ControlDrawerTab> = _activeDrawerTab.asStateFlow()
 
+  private val _webViewRecoveryGen = MutableStateFlow(0)
+  val webViewRecoveryGen: StateFlow<Int> = _webViewRecoveryGen.asStateFlow()
+
+  private val _safeModeProcedural = MutableStateFlow(false)
+  val safeModeProcedural: StateFlow<Boolean> = _safeModeProcedural.asStateFlow()
+
   // Live touch input state
   private var throttleValue = 0f
   private var brakeValue = 0f
@@ -83,9 +89,26 @@ class HorizonViewModel : ViewModel() {
   private var assetInterceptor: LocalAssetInterceptor? = null
 
   fun getOrCreateInterceptor(context: Context): LocalAssetInterceptor {
-    return assetInterceptor ?: LocalAssetInterceptor(context.applicationContext).also {
+    return assetInterceptor ?: LocalAssetInterceptor(
+      context = context.applicationContext,
+      onRenderProcessCrashed = {
+        _safeModeProcedural.value = true
+        _loadingState.value = LoadingState(
+          isLoading = true,
+          percent = 12,
+          stage = "RECOVERING",
+          detail = "Low-memory GPU recovery — launching optimized Horizon Forest...",
+          errorMessage = null,
+        )
+        _webViewRecoveryGen.update { it + 1 }
+      },
+    ).also {
       assetInterceptor = it
     }
+  }
+
+  fun skipRemoteLoadingAndPlayNow() {
+    bridge.skipRemoteLoading()
   }
 
   fun toggleFullscreen() {
@@ -145,6 +168,7 @@ class HorizonViewModel : ViewModel() {
 
   fun cycleCamera() = bridge.cycleCamera()
   fun toggleHeadlights() = bridge.toggleHeadlights()
+  fun toggleAntigravity() = bridge.toggleAntigravity()
   fun resetVehicle() = bridge.resetVehicle()
 
   // --- Graphics & Unreal Pipeline Controls ---
@@ -220,6 +244,7 @@ class HorizonViewModel : ViewModel() {
   }
 
   fun reloadSceneWithCurrentAssets() {
+    _safeModeProcedural.value = false
     _isControlPanelOpen.value = false
     _loadingState.value = LoadingState(
       isLoading = true,

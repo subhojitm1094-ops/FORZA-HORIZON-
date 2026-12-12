@@ -54,6 +54,7 @@ import com.example.ui.theme.TextSecondary
 fun LoadingScreenOverlay(
   loadingState: LoadingState,
   onRetry: () -> Unit,
+  onSkipRemote: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val animatedProgress by animateFloatAsState(
@@ -225,6 +226,38 @@ fun LoadingScreenOverlay(
                 modifier = Modifier.testTag("loading_retry_button"),
               ) {
                 Text(text = stringResource(id = R.string.asset_action_reload))
+              }
+            }
+          } else if (loadingState.stage == "STREAMING" || loadingState.stage == "CONNECTING") {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "Caching GitHub Release V1.0.0 GLBs locally for instant future launches",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              Button(
+                onClick = onSkipRemote,
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = SlateBorder,
+                  contentColor = NeonCyan,
+                ),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                  .height(48.dp)
+                  .testTag("loading_skip_button"),
+              ) {
+                Text(
+                  text = "PLAY NOW",
+                  style = MaterialTheme.typography.labelSmall,
+                )
               }
             }
           }

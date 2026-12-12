@@ -465,7 +465,7 @@ private fun AssetSlotCard(
           .clip(RoundedCornerShape(6.dp))
           .background(
             when (activeMode) {
-              "user", "bundled" -> PineEmerald.copy(alpha = 0.22f)
+              "user", "bundled", "github-release", "cached-release" -> PineEmerald.copy(alpha = 0.22f)
               else -> NeonAmber.copy(alpha = 0.18f)
             },
           )
@@ -481,7 +481,7 @@ private fun AssetSlotCard(
 
     Text(
       text = imported?.let { "${it.displayName} (${it.formattedSize()})" }
-        ?: "Expected: /assets/${slot.defaultFilename}",
+        ?: if (slot == AssetSlot.SKY) "Procedural HDRI or import .hdr/.jpg" else "GitHub V1.0.0: ${slot.defaultFilename}",
       style = MaterialTheme.typography.labelSmall,
       color = TextSecondary,
       maxLines = 1,

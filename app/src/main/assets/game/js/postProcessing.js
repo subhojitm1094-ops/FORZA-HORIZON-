@@ -6,7 +6,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { ATMOSPHERE_PRESETS } from './config.js';
+import { ATMOSPHERE_PRESETS, PERFORMANCE_PRESETS } from './config.js';
 
 export class PostProcessingPipeline {
   constructor(renderer, scene, camera) {
@@ -17,6 +17,7 @@ export class PostProcessingPipeline {
     const size = new THREE.Vector2();
     renderer.getSize(size);
     const pr = renderer.getPixelRatio();
+    this.bloomScale = PERFORMANCE_PRESETS.BALANCED.bloomScale;
 
     const renderTarget = new THREE.WebGLRenderTarget(
       Math.max(1, Math.floor(size.x * pr)),
@@ -34,20 +35,22 @@ export class PostProcessingPipeline {
     this.renderPass = new RenderPass(scene, camera);
     this.composer.addPass(this.renderPass);
 
+    // Half-resolution UnrealBloomPass cuts mobile fragment fillrate by ~75%
     const preset = ATMOSPHERE_PRESETS.NEON_DUSK;
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(size.x, size.y),
+      new THREE.Vector2(
+        Math.max(1, Math.floor(size.x * this.bloomScale)),
+        Math.max(1, Math.floor(size.y * this.bloomScale))
+      ),
       preset.bloomStrength,
       preset.bloomRadius,
       preset.bloomThreshold
     );
     this.composer.addPass(this.bloomPass);
 
-    // OutputPass applies ACESFilmicToneMapping + sRGB conversion before screen-space AA
     this.outputPass = new OutputPass();
     this.composer.addPass(this.outputPass);
 
-    // FXAA pass (fast mobile anti-aliasing)
     this.fxaaPass = new ShaderPass(FXAAShader);
     this.fxaaPass.material.uniforms['resolution'].value.set(
       1 / Math.max(1, size.x * pr),
@@ -55,7 +58,6 @@ export class PostProcessingPipeline {
     );
     this.composer.addPass(this.fxaaPass);
 
-    // SMAA pass (high quality edge anti-aliasing, toggleable)
     this.smaaPass = new SMAAPass(
       Math.max(1, Math.floor(size.x * pr)),
       Math.max(1, Math.floor(size.y * pr))
@@ -65,6 +67,7 @@ export class PostProcessingPipeline {
 
     this.bloomEnabled = true;
     this.aaMode = 'FXAA';
+    this.adaptiveLowFpsBypass = false;
   }
 
   applyAtmospherePreset(presetId) {
@@ -74,21 +77,42 @@ export class PostProcessingPipeline {
     this.bloomPass.threshold = preset.bloomThreshold;
   }
 
+  applyPerformancePreset(presetId, width, height, pixelRatio) {
+    const perf = PERFORMANCE_PRESETS[presetId] || PERFORMANCE_PRESETS.BALANCED;
+    this.bloomScale = perf.bloomScale;
+    this.adaptiveLowFpsBypass = false;
+    this.resize(width, height, pixelRatio);
+  }
+
   setBloomEnabled(enabled) {
     this.bloomEnabled = enabled;
-    this.bloomPass.enabled = enabled;
+    this.bloomPass.enabled = enabled && !this.adaptiveLowFpsBypass;
   }
 
   setAAMode(mode) {
     this.aaMode = mode;
-    this.fxaaPass.enabled = mode === 'FXAA';
-    this.smaaPass.enabled = mode === 'SMAA';
+    this.fxaaPass.enabled = mode === 'FXAA' && !this.adaptiveLowFpsBypass;
+    this.smaaPass.enabled = mode === 'SMAA' && !this.adaptiveLowFpsBypass;
+  }
+
+  /**
+   * Automatically skips heavy multi-pass post-processing if sustained mobile FPS drops too low.
+   */
+  setAdaptiveBypass(bypass) {
+    if (this.adaptiveLowFpsBypass === bypass) return;
+    this.adaptiveLowFpsBypass = bypass;
+    this.bloomPass.enabled = this.bloomEnabled && !bypass;
+    this.fxaaPass.enabled = this.aaMode === 'FXAA' && !bypass;
+    this.smaaPass.enabled = this.aaMode === 'SMAA' && !bypass;
   }
 
   resize(width, height, pixelRatio) {
     this.composer.setPixelRatio(pixelRatio);
     this.composer.setSize(width, height);
-    this.bloomPass.resolution.set(width, height);
+    this.bloomPass.resolution.set(
+      Math.max(1, Math.floor(width * this.bloomScale)),
+      Math.max(1, Math.floor(height * this.bloomScale))
+    );
     this.fxaaPass.material.uniforms['resolution'].value.set(
       1 / Math.max(1, width * pixelRatio),
       1 / Math.max(1, height * pixelRatio)
@@ -100,7 +124,8 @@ export class PostProcessingPipeline {
   }
 
   render() {
-    if (!this.bloomEnabled && this.aaMode === 'OFF') {
+    // Direct single-pass render when post-processing is off or adaptive bypass is active (zero extra fillrate!)
+    if (this.adaptiveLowFpsBypass || (!this.bloomEnabled && this.aaMode === 'OFF')) {
       this.renderer.render(this.scene, this.camera);
     } else {
       this.composer.render();

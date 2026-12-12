@@ -92,12 +92,13 @@ export class TerrainCollider {
       // Guard against overly gigantic single-mesh bounds generating huge key loops
       const spanX = maxCX - minCX;
       const spanZ = maxCZ - minCZ;
+      const gridEntry = { mesh: entry.mesh, box: entry.box };
       if (spanX * spanZ > 2500) {
-        this._addToCell('__GLOBAL__', entry.mesh);
+        this._addToCell('__GLOBAL__', gridEntry);
       } else {
         for (let cx = minCX; cx <= maxCX; cx++) {
           for (let cz = minCZ; cz <= maxCZ; cz++) {
-            this._addToCell(`${cx},${cz}`, entry.mesh);
+            this._addToCell(`${cx},${cz}`, gridEntry);
           }
         }
       }
@@ -137,9 +138,12 @@ export class TerrainCollider {
     const globals = this.grid.get('__GLOBAL__');
     if (globals) {
       for (let i = 0; i < globals.length; i++) {
-        const m = globals[i];
-        this._seenSet.add(m);
-        this._scratchCandidates.push(m);
+        const item = globals[i];
+        const b = item.box;
+        if (x >= b.min.x - 1 && x <= b.max.x + 1 && z >= b.min.z - 1 && z <= b.max.z + 1) {
+          this._seenSet.add(item.mesh);
+          this._scratchCandidates.push(item.mesh);
+        }
       }
     }
 
@@ -148,10 +152,12 @@ export class TerrainCollider {
         const cell = this.grid.get(`${cx + dx},${cz + dz}`);
         if (!cell) continue;
         for (let i = 0; i < cell.length; i++) {
-          const m = cell[i];
-          if (!this._seenSet.has(m)) {
-            this._seenSet.add(m);
-            this._scratchCandidates.push(m);
+          const item = cell[i];
+          if (this._seenSet.has(item.mesh)) continue;
+          const b = item.box;
+          if (x >= b.min.x - 1 && x <= b.max.x + 1 && z >= b.min.z - 1 && z <= b.max.z + 1) {
+            this._seenSet.add(item.mesh);
+            this._scratchCandidates.push(item.mesh);
           }
         }
       }

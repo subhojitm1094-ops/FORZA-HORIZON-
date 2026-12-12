@@ -28,6 +28,45 @@ export const ASSET_MANIFEST = {
   dracoDecoderPath: 'https://www.gstatic.com/draco/versioned/decoders/1.5.7/',
 };
 
+export const PERFORMANCE_PRESETS = {
+  PERFORMANCE: {
+    id: 'PERFORMANCE',
+    shortTag: 'PERF',
+    maxPixelRatio: 1.0,
+    shadowMapSize: 512,
+    shadowFrustumHalf: 22,
+    shadowUpdateDistance: 1.4,
+    cameraFar: 260,
+    bloomEnabled: false,
+    aaMode: 'OFF',
+    bloomScale: 0.35,
+  },
+  BALANCED: {
+    id: 'BALANCED',
+    shortTag: 'BAL',
+    maxPixelRatio: 1.25,
+    shadowMapSize: 1024,
+    shadowFrustumHalf: 28,
+    shadowUpdateDistance: 0.85,
+    cameraFar: 360,
+    bloomEnabled: true,
+    aaMode: 'FXAA',
+    bloomScale: 0.5,
+  },
+  ULTRA: {
+    id: 'ULTRA',
+    shortTag: 'HIGH',
+    maxPixelRatio: 1.5,
+    shadowMapSize: 1024,
+    shadowFrustumHalf: 34,
+    shadowUpdateDistance: 0.5,
+    cameraFar: 520,
+    bloomEnabled: true,
+    aaMode: 'FXAA',
+    bloomScale: 0.65,
+  },
+};
+
 export const ATMOSPHERE_PRESETS = {
   NEON_DUSK: {
     id: 'NEON_DUSK',
@@ -43,11 +82,11 @@ export const ATMOSPHERE_PRESETS = {
     hemiGround: '#101D17',
     hemiIntensity: 0.95,
     fogColor: '#122230',
-    fogDensity: 0.0046,
+    fogDensity: 0.0056,
     exposure: 1.12,
-    bloomStrength: 0.54,
-    bloomThreshold: 0.85,
-    bloomRadius: 0.58,
+    bloomStrength: 0.44,
+    bloomThreshold: 0.88,
+    bloomRadius: 0.52,
   },
   GOLDEN_DAWN: {
     id: 'GOLDEN_DAWN',
@@ -63,11 +102,11 @@ export const ATMOSPHERE_PRESETS = {
     hemiGround: '#1F2E1E',
     hemiIntensity: 1.15,
     fogColor: '#3D5663',
-    fogDensity: 0.0034,
+    fogDensity: 0.0044,
     exposure: 1.08,
-    bloomStrength: 0.36,
+    bloomStrength: 0.32,
     bloomThreshold: 0.92,
-    bloomRadius: 0.45,
+    bloomRadius: 0.42,
   },
   MIDNIGHT_OVERDRIVE: {
     id: 'MIDNIGHT_OVERDRIVE',
@@ -83,17 +122,18 @@ export const ATMOSPHERE_PRESETS = {
     hemiGround: '#071012',
     hemiIntensity: 0.65,
     fogColor: '#071521',
-    fogDensity: 0.0062,
+    fogDensity: 0.0068,
     exposure: 1.22,
-    bloomStrength: 0.74,
-    bloomThreshold: 0.75,
-    bloomRadius: 0.66,
+    bloomStrength: 0.62,
+    bloomThreshold: 0.78,
+    bloomRadius: 0.58,
   },
 };
 
 export const CAMERA_MODES = ['CHASE', 'COCKPIT', 'HOOD', 'ORBIT'];
 
 export const DEFAULT_GRAPHICS_CONFIG = {
+  performancePreset: 'BALANCED',
   bloomEnabled: true,
   aaMode: 'FXAA', // 'FXAA' | 'SMAA' | 'OFF'
   fogEnabled: true,

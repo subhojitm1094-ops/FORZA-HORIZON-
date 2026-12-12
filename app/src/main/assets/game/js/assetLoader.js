@@ -84,7 +84,10 @@ async function resolveAssetSource(slot, allowRemoteRelease = true) {
  * to mobile-optimal dimensions and releases native ImageBitmaps to prevent WebView OOM.
  */
 export function optimizeLoadedModelForMobile(root, renderer, { maxDiffuseSize = 512, maxAuxSize = 256 } = {}) {
-  const maxAniso = renderer ? Math.min(4, renderer.capabilities.getMaxAnisotropy()) : 2;
+  const gpuMaxTex = renderer ? (renderer.capabilities.maxTextureSize || 2048) : 2048;
+  const clampedDiffuse = Math.min(maxDiffuseSize, gpuMaxTex);
+  const clampedAux = Math.min(maxAuxSize, gpuMaxTex);
+  const maxAniso = renderer ? Math.min(2, renderer.capabilities.getMaxAnisotropy()) : 1;
   const processedTextures = new Set();
 
   const downscaleTexture = (tex, maxDim) => {
@@ -122,15 +125,22 @@ export function optimizeLoadedModelForMobile(root, renderer, { maxDiffuseSize = 
 
   root.traverse((obj) => {
     if (!obj.isMesh) return;
+    // Ensure Three.js frustum culling is active with valid bounds on every GLB mesh
+    obj.frustumCulled = !obj.isSkinnedMesh;
+    if (obj.geometry) {
+      if (!obj.geometry.boundingSphere) obj.geometry.computeBoundingSphere();
+      if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+    }
+
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
     for (const mat of mats) {
       if (!mat) continue;
-      downscaleTexture(mat.map, maxDiffuseSize);
-      downscaleTexture(mat.emissiveMap, maxAuxSize);
-      downscaleTexture(mat.normalMap, maxAuxSize);
-      downscaleTexture(mat.roughnessMap, maxAuxSize);
-      downscaleTexture(mat.metalnessMap, maxAuxSize);
-      downscaleTexture(mat.aoMap, maxAuxSize);
+      downscaleTexture(mat.map, clampedDiffuse);
+      downscaleTexture(mat.emissiveMap, clampedAux);
+      downscaleTexture(mat.normalMap, clampedAux);
+      downscaleTexture(mat.roughnessMap, clampedAux);
+      downscaleTexture(mat.metalnessMap, clampedAux);
+      downscaleTexture(mat.aoMap, clampedAux);
     }
   });
 }
@@ -338,6 +348,8 @@ export class HorizonAssetLoader {
         if (renderer && renderer.renderLists) {
           renderer.renderLists.dispose();
         }
+        // Yield briefly to keep Android UI & loading bar smooth between heavy GLB parses
+        await new Promise((r) => setTimeout(r, 16));
 
         if (item.slot === 'map') result.mapGltf = gltf;
         if (item.slot === 'car') result.carGltf = gltf;

@@ -150,6 +150,7 @@ fun HorizonForestApp(
         driverSeatOffset = driverSeatOffset,
         onSelectTab = viewModel::selectDrawerTab,
         onClose = { viewModel.setControlPanelOpen(false) },
+        onSelectPerformancePreset = viewModel::setPerformancePreset,
         onToggleBloom = viewModel::toggleBloom,
         onSelectAAMode = viewModel::setAAMode,
         onToggleFog = viewModel::toggleFog,

@@ -56,6 +56,7 @@ import com.example.model.ControlDrawerTab
 import com.example.model.DriverSeatOffset
 import com.example.model.GraphicsConfig
 import com.example.model.ImportedAssetInfo
+import com.example.model.PerformancePreset
 import com.example.ui.theme.MidnightForestBg
 import com.example.ui.theme.NeonAmber
 import com.example.ui.theme.NeonCyan
@@ -77,6 +78,7 @@ fun ControlDrawerPanel(
   driverSeatOffset: DriverSeatOffset,
   onSelectTab: (ControlDrawerTab) -> Unit,
   onClose: () -> Unit,
+  onSelectPerformancePreset: (PerformancePreset) -> Unit,
   onToggleBloom: (Boolean) -> Unit,
   onSelectAAMode: (AntiAliasingMode) -> Unit,
   onToggleFog: (Boolean) -> Unit,
@@ -193,6 +195,42 @@ fun ControlDrawerPanel(
         ) {
           when (activeTab) {
             ControlDrawerTab.RENDERING -> {
+              Text(
+                text = stringResource(id = R.string.graphics_performance_preset).uppercase(),
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary,
+              )
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                PerformancePreset.entries.forEach { preset ->
+                  val active = graphicsConfig.performancePreset == preset
+                  Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                      .weight(1f)
+                      .height(48.dp)
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(if (active) PineEmerald.copy(alpha = 0.24f) else SlateElevated)
+                      .border(
+                        1.dp,
+                        if (active) PineEmerald else SlateBorder,
+                        RoundedCornerShape(10.dp),
+                      )
+                      .clickable { onSelectPerformancePreset(preset) }
+                      .testTag("perf_preset_${preset.id.lowercase()}"),
+                  ) {
+                    Text(
+                      text = preset.label,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = if (active) PineEmerald else TextPrimary,
+                      maxLines = 1,
+                    )
+                  }
+                }
+              }
+
               Text(
                 text = stringResource(id = R.string.graphics_time_of_day).uppercase(),
                 style = MaterialTheme.typography.labelMedium,

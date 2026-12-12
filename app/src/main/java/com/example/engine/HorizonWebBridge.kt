@@ -75,6 +75,7 @@ class HorizonWebBridge(
         isDrifting = obj.optBoolean("isDrifting", false),
         driftAngleDeg = obj.optInt("driftAngleDeg", 0),
         antigravityEnabled = obj.optBoolean("antigravityEnabled", false),
+        qualityPreset = obj.optString("qualityPreset", "BAL"),
       )
       mainHandler.post { onTelemetryUpdate(telemetry) }
     } catch (_: Exception) {
@@ -116,6 +117,7 @@ class HorizonWebBridge(
 
   fun applyGraphicsConfig(config: GraphicsConfig) {
     val json = JSONObject().apply {
+      put("performancePreset", config.performancePreset.id)
       put("bloomEnabled", config.bloomEnabled)
       put("aaMode", config.aaMode.id)
       put("fogEnabled", config.fogEnabled)

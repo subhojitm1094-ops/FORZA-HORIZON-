@@ -30,6 +30,7 @@
     <string name="graphics_clearcoat">PBR Clearcoat 1.0 + Flakes</string>
     <string name="graphics_shadows">Soft PCF Shadow Cascades</string>
     <string name="graphics_time_of_day">Atmosphere Preset</string>
+    <string name="graphics_performance_preset">Mobile GPU Quality Preset</string>
     <string name="controls_steer_left">Steer Left</string>
     <string name="controls_steer_right">Steer Right</string>
     <string name="controls_brake">Brake / Reverse</string>

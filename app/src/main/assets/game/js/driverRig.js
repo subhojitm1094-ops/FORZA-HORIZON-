@@ -66,7 +66,7 @@ export function seatRiggedDriverInCockpit(driverRoot, carRoot, seatAnchor = null
     if (obj.isMesh) {
       obj.castShadow = true;
       obj.receiveShadow = true;
-      obj.frustumCulled = false; // Prevent cockpit clipping culling on skinned meshes
+      obj.frustumCulled = !obj.isSkinnedMesh;
     }
     if (obj.isBone) {
       bones.push(obj);

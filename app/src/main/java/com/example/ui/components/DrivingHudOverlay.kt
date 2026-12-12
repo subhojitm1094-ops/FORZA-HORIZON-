@@ -121,6 +121,19 @@ fun DrivingHudOverlay(
         )
         Box(
           modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(NeonCyan.copy(alpha = 0.16f))
+            .border(1.dp, NeonCyan.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        ) {
+          Text(
+            text = telemetry.qualityPreset,
+            style = MaterialTheme.typography.labelSmall,
+            color = NeonCyan,
+          )
+        }
+        Box(
+          modifier = Modifier
             .size(4.dp)
             .clip(CircleShape)
             .background(TextMuted),

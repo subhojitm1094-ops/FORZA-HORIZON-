@@ -55,6 +55,7 @@ data class TelemetryState(
   val isDrifting: Boolean = false,
   val driftAngleDeg: Int = 0,
   val antigravityEnabled: Boolean = false,
+  val qualityPreset: String = "BAL",
 ) {
   val gearLabel: String
     get() = when {
@@ -76,7 +77,14 @@ enum class AntiAliasingMode(val id: String, val label: String) {
   OFF("OFF", "OFF"),
 }
 
+enum class PerformancePreset(val id: String, val label: String) {
+  PERFORMANCE("PERFORMANCE", "Max FPS (1.0x)"),
+  BALANCED("BALANCED", "Balanced (1.25x)"),
+  ULTRA("ULTRA", "High (1.5x)"),
+}
+
 data class GraphicsConfig(
+  val performancePreset: PerformancePreset = PerformancePreset.BALANCED,
   val bloomEnabled: Boolean = true,
   val aaMode: AntiAliasingMode = AntiAliasingMode.FXAA,
   val fogEnabled: Boolean = true,

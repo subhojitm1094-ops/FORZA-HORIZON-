@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { CAMERA_MODES, DEFAULT_GRAPHICS_CONFIG } from './config.js';
+import { CAMERA_MODES, DEFAULT_GRAPHICS_CONFIG, PERFORMANCE_PRESETS } from './config.js';
 import { EnvironmentController } from './environment.js';
 import { PostProcessingPipeline } from './postProcessing.js';
 import { HorizonAssetLoader } from './assetLoader.js';
@@ -10,6 +10,10 @@ import { buildProceduralForestWorld, buildProceduralHeroCar, buildProceduralDriv
 import { TerrainCollider } from './terrainCollider.js';
 import { VehiclePhysics } from './physics.js';
 import { NeonOverdriveEffects } from './effects.js';
+
+const FIXED_PHYSICS_DT = 1 / 60;
+const MAX_FRAME_DT = 0.05;
+const MAX_PHYSICS_SUBSTEPS = 3;
 
 function notifyAndroid(method, payload) {
   try {
@@ -56,20 +60,23 @@ class HorizonForestEngine {
     this.container = document.getElementById('viewport');
     this.scene = new THREE.Scene();
 
+    const initialPerf = PERFORMANCE_PRESETS.BALANCED;
+    this.maxPixelRatio = initialPerf.maxPixelRatio;
+
     this.camera = new THREE.PerspectiveCamera(
       62,
       window.innerWidth / Math.max(1, window.innerHeight),
-      0.15,
-      1200
+      0.18,
+      initialPerf.cameraFar
     );
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: false, // Handled cleanly by EffectComposer FXAA/SMAA
+      antialias: false, // Handled cleanly by EffectComposer FXAA/SMAA when enabled
       powerPreference: 'high-performance',
       stencil: false,
     });
-    // Cap DPR at 1.5 for smooth 60fps on high-DPI mobile landscape displays with 388MB GLB scenes
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    // Clamp default pixelRatio to 1.25 for smooth mobile landscape GPU performance
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.maxPixelRatio));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
@@ -131,10 +138,13 @@ class HorizonForestEngine {
     this._worldQuat = new THREE.Quaternion();
 
     this._lastTime = performance.now();
+    this._physicsAccum = 0;
     this._telemetryAccum = 0;
     this._fpsFrames = 0;
     this._fpsAccum = 0;
     this._fpsValue = 60;
+    this._lowFpsDuration = 0;
+    this._highFpsDuration = 0;
     this._running = false;
 
     this._bindEvents();
@@ -190,8 +200,8 @@ class HorizonForestEngine {
       const mapRoot = loaded.mapGltf.scene;
       mapRoot.traverse((obj) => {
         if (obj.isMesh) {
+          obj.frustumCulled = true;
           obj.receiveShadow = true;
-          // Limit shadow casting on massive terrain triangles to keep mobile GPU fast
           const name = (obj.name || '').toLowerCase();
           obj.castShadow = name.includes('tree') || name.includes('trunk') || name.includes('rock') || name.includes('post');
         }
@@ -497,15 +507,25 @@ class HorizonForestEngine {
     if (!this._running) return;
     requestAnimationFrame((t) => this._loop(t));
 
-    const dt = Math.min((now - this._lastTime) / 1000, 0.045);
+    // Clamp delta time strictly to 0.05s so frame drops never explode physics or tunnel terrain
+    const frameDt = Math.min(Math.max((now - this._lastTime) / 1000, 0.001), MAX_FRAME_DT);
     this._lastTime = now;
 
-    // 1. Forza 4-wheel raycast suspension & drift physics integration
+    // 1. Fixed-timestep Forza 4-wheel raycast suspension & drift physics integration
     const activeControls = this._mergeKeyboardControls();
-    this.physics.step(dt, activeControls, this.carContainer);
+    this._physicsAccum = Math.min(this._physicsAccum + frameDt, FIXED_PHYSICS_DT * MAX_PHYSICS_SUBSTEPS);
+    let substeps = 0;
+    while (this._physicsAccum >= FIXED_PHYSICS_DT && substeps < MAX_PHYSICS_SUBSTEPS) {
+      this.physics.step(FIXED_PHYSICS_DT, activeControls, this.carContainer);
+      this._physicsAccum -= FIXED_PHYSICS_DT;
+      substeps++;
+    }
+    if (substeps === 0) {
+      this.physics.step(frameDt, activeControls, this.carContainer);
+    }
 
     // 2. Animate 4-wheel suspension travel, steering angle, spin, lights, driver IK, & Neon FX
-    this._animateWheelsAndSuspension(dt);
+    this._animateWheelsAndSuspension(frameDt);
 
     updateCarLights(this.carHandles, {
       headlightsOn: this.headlightsOn,
@@ -527,32 +547,47 @@ class HorizonForestEngine {
       now * 0.001
     );
 
-    this.neonEffects.update(dt, this.carContainer, this.physics);
+    this.neonEffects.update(frameDt, this.carContainer, this.physics);
 
     // 3. Subtle atmospheric drift on procedural forest fireflies
     if (this.fireflies) {
       this.fireflies.position.y = Math.sin(now * 0.0007) * 0.45;
     }
 
-    // 4. Track directional shadow frustum around vehicle & update camera
-    this.environment.updateShadowAnchor(this.carContainer.position);
-    this._updateCamera(dt);
+    // 4. Distance-throttled shadow frustum update & damped camera
+    const isMoving = Math.abs(this.physics.speed) > 0.15 || Math.abs(this.physics.angularVelY) > 0.04;
+    this.environment.updateShadowAnchor(this.carContainer.position, isMoving);
+    this._updateCamera(frameDt);
 
-    // 5. Render Unreal Post-Processing Pipeline
+    // 5. Render Unreal Post-Processing Pipeline (auto-bypasses composer when off / low-FPS)
     this.postProcessing.render();
 
-    // 6. Track FPS & emit throttled telemetry (20Hz) to native Android HUD
+    // 6. Track FPS, run adaptive low-FPS post-processing guard, & emit throttled 20Hz telemetry
     this._fpsFrames++;
-    this._fpsAccum += dt;
+    this._fpsAccum += frameDt;
     if (this._fpsAccum >= 0.5) {
       this._fpsValue = Math.round(this._fpsFrames / this._fpsAccum);
+      if (this._fpsValue < 26 && this.graphicsConfig.performancePreset !== 'ULTRA') {
+        this._lowFpsDuration += this._fpsAccum;
+        this._highFpsDuration = 0;
+        if (this._lowFpsDuration >= 2.5) {
+          this.postProcessing.setAdaptiveBypass(true);
+        }
+      } else if (this._fpsValue >= 42) {
+        this._highFpsDuration += this._fpsAccum;
+        this._lowFpsDuration = 0;
+        if (this._highFpsDuration >= 3.0) {
+          this.postProcessing.setAdaptiveBypass(false);
+        }
+      }
       this._fpsFrames = 0;
       this._fpsAccum = 0;
     }
 
-    this._telemetryAccum += dt;
+    this._telemetryAccum += frameDt;
     if (this._telemetryAccum >= 0.05) {
       this._telemetryAccum = 0;
+      const perf = PERFORMANCE_PRESETS[this.graphicsConfig.performancePreset] || PERFORMANCE_PRESETS.BALANCED;
       notifyAndroid('onTelemetry', {
         speedKmh: Math.round(Math.abs(this.physics.speed) * 3.6),
         rpm: this.physics.rpm,
@@ -566,6 +601,7 @@ class HorizonForestEngine {
         isDrifting: this.physics.isDrifting,
         driftAngleDeg: this.physics.driftAngleDeg,
         antigravityEnabled: this.physics.antigravityEnabled,
+        qualityPreset: this.postProcessing.adaptiveLowFpsBypass ? 'AUTO-PERF' : perf.shortTag,
       });
     }
   }
@@ -574,7 +610,7 @@ class HorizonForestEngine {
     window.addEventListener('resize', () => {
       const w = window.innerWidth;
       const h = Math.max(1, window.innerHeight);
-      const pr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const pr = Math.min(window.devicePixelRatio || 1, this.maxPixelRatio);
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setPixelRatio(pr);
@@ -628,13 +664,32 @@ class HorizonForestEngine {
   }
 
   applyGraphicsConfig(cfg) {
+    const prevPreset = this.graphicsConfig.performancePreset;
+    const prevAtmosphere = this.graphicsConfig.atmosphere;
     this.graphicsConfig = { ...this.graphicsConfig, ...cfg };
+
+    // Apply pixelRatio, far draw clip, shadow map size, and bloom resolution when preset changes
+    if (cfg.performancePreset && cfg.performancePreset !== prevPreset) {
+      const perf = PERFORMANCE_PRESETS[cfg.performancePreset] || PERFORMANCE_PRESETS.BALANCED;
+      this.maxPixelRatio = perf.maxPixelRatio;
+      const w = window.innerWidth;
+      const h = Math.max(1, window.innerHeight);
+      const pr = Math.min(window.devicePixelRatio || 1, this.maxPixelRatio);
+      this.camera.far = perf.cameraFar;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setPixelRatio(pr);
+      this.renderer.setSize(w, h);
+      this.environment.applyPerformancePreset(perf.id);
+      this.postProcessing.applyPerformancePreset(perf.id, w, h, pr);
+      this._lowFpsDuration = 0;
+    }
+
     this.postProcessing.setBloomEnabled(this.graphicsConfig.bloomEnabled);
     this.postProcessing.setAAMode(this.graphicsConfig.aaMode);
     this.environment.setFogEnabled(this.graphicsConfig.fogEnabled);
     this.environment.setShadowsEnabled(this.graphicsConfig.shadowsEnabled);
     setCarClearcoatEnabled(this.carHandles, this.graphicsConfig.clearcoatEnabled);
-    if (cfg.atmosphere) {
+    if (cfg.atmosphere && cfg.atmosphere !== prevAtmosphere) {
       this.environment.applyPreset(cfg.atmosphere);
       this.postProcessing.applyAtmospherePreset(cfg.atmosphere);
     }

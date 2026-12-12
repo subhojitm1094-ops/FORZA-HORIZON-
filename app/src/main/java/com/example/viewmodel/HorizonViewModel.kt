@@ -15,6 +15,7 @@ import com.example.model.DriverSeatOffset
 import com.example.model.GraphicsConfig
 import com.example.model.ImportedAssetInfo
 import com.example.model.LoadingState
+import com.example.model.PerformancePreset
 import com.example.model.TelemetryState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -172,6 +173,29 @@ class HorizonViewModel : ViewModel() {
   fun resetVehicle() = bridge.resetVehicle()
 
   // --- Graphics & Unreal Pipeline Controls ---
+
+  fun setPerformancePreset(preset: PerformancePreset) {
+    _graphicsConfig.update { current ->
+      when (preset) {
+        PerformancePreset.PERFORMANCE -> current.copy(
+          performancePreset = preset,
+          bloomEnabled = false,
+          aaMode = AntiAliasingMode.OFF,
+        )
+        PerformancePreset.BALANCED -> current.copy(
+          performancePreset = preset,
+          bloomEnabled = true,
+          aaMode = AntiAliasingMode.FXAA,
+        )
+        PerformancePreset.ULTRA -> current.copy(
+          performancePreset = preset,
+          bloomEnabled = true,
+          aaMode = AntiAliasingMode.FXAA,
+        )
+      }
+    }
+    pushGraphicsConfigToEngine()
+  }
 
   fun toggleBloom(enabled: Boolean) {
     _graphicsConfig.update { it.copy(bloomEnabled = enabled) }

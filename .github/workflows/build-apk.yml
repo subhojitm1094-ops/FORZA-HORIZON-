@@ -25,13 +25,16 @@ jobs:
 
       - name: Prepare web assets in www
         run: |
-          mkdir -p www
-          if [ ! -f "index.html" ]; then
-            echo "Error: index.html not found in repository root."
+          if [ ! -f "app/src/main/assets/game/index.html" ]; then
+            echo "Error: app/src/main/assets/game/index.html not found."
             exit 1
           fi
-          cp -r index.html . www/ 2>/dev/null || true
+          rm -rf www
+          mkdir -p www
+          cp -a app/src/main/assets/game/. www/
           rm -rf www/.git www/.github www/node_modules www/android
+          echo "Web assets prepared in www:"
+          find www -maxdepth 2 -type f | sort
 
       - name: Initialize Capacitor and Android project
         run: |

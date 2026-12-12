@@ -1,0 +1,6 @@
+{
+  "name": "Horizon Forest",
+  "description": "HORIZON FOREST: NEON OVERDRIVE — Unreal-inspired 3D open-world forest car driving game powered by Three.js WebGL2, GLTF/Draco/Meshopt asset streaming, PBR clearcoat materials, rigged cockpit driver, and immersive landscape HUD.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>HORIZON FOREST: NEON OVERDRIVE</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #060D14;
+      touch-action: none;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    #viewport {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+    }
+    #error-fallback {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      background: radial-gradient(circle at 50% 35%, #0F2333, #060D14);
+      color: #E2F1F8;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      padding: 24px;
+      text-align: center;
+      gap: 12px;
+    }
+    #error-fallback h2 {
+      letter-spacing: 0.14em;
+      color: #00F0FF;
+      font-size: 18px;
+    }
+    #error-fallback p {
+      max-width: 480px;
+      font-size: 13px;
+      color: #9BB6C7;
+      line-height: 1.5;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+        "meshopt-decoder": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/meshopt_decoder.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="viewport"></div>
+  <div id="error-fallback">
+    <h2>WEBGL2 ENGINE NOTICE</h2>
+    <p id="error-detail">Unable to initialize 3D rendering modules. Please ensure internet access is enabled for Three.js WebGL2 engine modules and retry.</p>
+  </div>
+  <script type="module">
+    window.addEventListener('error', (event) => {
+      console.error('[HorizonForest] Uncaught error:', event.message);
+      if (window.AndroidBridge && window.AndroidBridge.onEngineError) {
+        window.AndroidBridge.onEngineError(String(event.message || 'Unknown WebGL error'));
+      }
+    });
+    window.addEventListener('unhandledrejection', (event) => {
+      const msg = event.reason ? (event.reason.message || String(event.reason)) : 'Promise rejected';
+      console.error('[HorizonForest] Unhandled rejection:', msg);
+      if (window.AndroidBridge && window.AndroidBridge.onEngineError) {
+        window.AndroidBridge.onEngineError(msg);
+      }
+    });
+    import('./js/engine.js').then((mod) => {
+      mod.bootHorizonEngine();
+    }).catch((err) => {
+      console.error('[HorizonForest] Module import failure:', err);
+      const el = document.getElementById('error-fallback');
+      const detail = document.getElementById('error-detail');
+      if (el && detail) {
+        detail.textContent = 'Could not load Three.js modules: ' + (err.message || err);
+        el.style.display = 'flex';
+      }
+      if (window.AndroidBridge && window.AndroidBridge.onEngineError) {
+        window.AndroidBridge.onEngineError('Module import error: ' + (err.message || err));
+      }
+    });
+  </script>
+</body>
+</html>

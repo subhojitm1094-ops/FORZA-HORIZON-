@@ -1,0 +1,113 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
+import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ATMOSPHERE_PRESETS } from './config.js';
+
+export class PostProcessingPipeline {
+  constructor(renderer, scene, camera) {
+    this.renderer = renderer;
+    this.scene = scene;
+    this.camera = camera;
+
+    const size = new THREE.Vector2();
+    renderer.getSize(size);
+    const pr = renderer.getPixelRatio();
+
+    const renderTarget = new THREE.WebGLRenderTarget(
+      Math.max(1, Math.floor(size.x * pr)),
+      Math.max(1, Math.floor(size.y * pr)),
+      {
+        type: THREE.HalfFloatType,
+        samples: 0,
+      }
+    );
+
+    this.composer = new EffectComposer(renderer, renderTarget);
+    this.composer.setPixelRatio(pr);
+    this.composer.setSize(size.x, size.y);
+
+    this.renderPass = new RenderPass(scene, camera);
+    this.composer.addPass(this.renderPass);
+
+    const preset = ATMOSPHERE_PRESETS.NEON_DUSK;
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(size.x, size.y),
+      preset.bloomStrength,
+      preset.bloomRadius,
+      preset.bloomThreshold
+    );
+    this.composer.addPass(this.bloomPass);
+
+    // OutputPass applies ACESFilmicToneMapping + sRGB conversion before screen-space AA
+    this.outputPass = new OutputPass();
+    this.composer.addPass(this.outputPass);
+
+    // FXAA pass (fast mobile anti-aliasing)
+    this.fxaaPass = new ShaderPass(FXAAShader);
+    this.fxaaPass.material.uniforms['resolution'].value.set(
+      1 / Math.max(1, size.x * pr),
+      1 / Math.max(1, size.y * pr)
+    );
+    this.composer.addPass(this.fxaaPass);
+
+    // SMAA pass (high quality edge anti-aliasing, toggleable)
+    this.smaaPass = new SMAAPass(
+      Math.max(1, Math.floor(size.x * pr)),
+      Math.max(1, Math.floor(size.y * pr))
+    );
+    this.smaaPass.enabled = false;
+    this.composer.addPass(this.smaaPass);
+
+    this.bloomEnabled = true;
+    this.aaMode = 'FXAA';
+  }
+
+  applyAtmospherePreset(presetId) {
+    const preset = ATMOSPHERE_PRESETS[presetId] || ATMOSPHERE_PRESETS.NEON_DUSK;
+    this.bloomPass.strength = preset.bloomStrength;
+    this.bloomPass.radius = preset.bloomRadius;
+    this.bloomPass.threshold = preset.bloomThreshold;
+  }
+
+  setBloomEnabled(enabled) {
+    this.bloomEnabled = enabled;
+    this.bloomPass.enabled = enabled;
+  }
+
+  setAAMode(mode) {
+    this.aaMode = mode;
+    this.fxaaPass.enabled = mode === 'FXAA';
+    this.smaaPass.enabled = mode === 'SMAA';
+  }
+
+  resize(width, height, pixelRatio) {
+    this.composer.setPixelRatio(pixelRatio);
+    this.composer.setSize(width, height);
+    this.bloomPass.resolution.set(width, height);
+    this.fxaaPass.material.uniforms['resolution'].value.set(
+      1 / Math.max(1, width * pixelRatio),
+      1 / Math.max(1, height * pixelRatio)
+    );
+    this.smaaPass.setSize(
+      Math.max(1, Math.floor(width * pixelRatio)),
+      Math.max(1, Math.floor(height * pixelRatio))
+    );
+  }
+
+  render() {
+    if (!this.bloomEnabled && this.aaMode === 'OFF') {
+      this.renderer.render(this.scene, this.camera);
+    } else {
+      this.composer.render();
+    }
+  }
+
+  dispose() {
+    this.composer.dispose();
+  }
+}

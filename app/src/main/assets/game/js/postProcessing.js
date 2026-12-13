@@ -19,11 +19,15 @@ export class PostProcessingPipeline {
     const pr = renderer.getPixelRatio();
     this.bloomScale = PERFORMANCE_PRESETS.BALANCED.bloomScale;
 
+    const supportsHalfFloatFbo =
+      renderer.extensions.has('EXT_color_buffer_half_float') ||
+      renderer.extensions.has('EXT_color_buffer_float');
+
     const renderTarget = new THREE.WebGLRenderTarget(
       Math.max(1, Math.floor(size.x * pr)),
       Math.max(1, Math.floor(size.y * pr)),
       {
-        type: THREE.HalfFloatType,
+        type: supportsHalfFloatFbo ? THREE.HalfFloatType : THREE.UnsignedByteType,
         samples: 0,
       }
     );

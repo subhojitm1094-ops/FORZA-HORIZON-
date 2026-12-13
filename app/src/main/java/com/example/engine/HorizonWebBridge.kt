@@ -5,6 +5,8 @@ import android.os.Looper
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import com.example.model.AssetModes
+import com.example.model.AssetSlotStatus
+import com.example.model.AssetStatusMap
 import com.example.model.DriverSeatOffset
 import com.example.model.GraphicsConfig
 import com.example.model.LoadingState
@@ -19,9 +21,25 @@ class HorizonWebBridge(
   private val mainHandler = Handler(Looper.getMainLooper())
   @Volatile
   private var webViewRef: WebView? = null
+  @Volatile
+  private var lastModes = AssetModes()
+  @Volatile
+  private var lastStatuses = AssetStatusMap()
+  @Volatile
+  private var lastWarnings: List<String> = emptyList()
 
   fun attachWebView(webView: WebView?) {
     webViewRef = webView
+  }
+
+  private fun parseSlotStatus(parent: JSONObject, key: String, fallbackMode: String): AssetSlotStatus {
+    val slotObj = parent.optJSONObject(key) ?: return AssetSlotStatus(mode = fallbackMode)
+    val errRaw = if (slotObj.isNull("error")) null else slotObj.optString("error", "").takeIf { it.isNotBlank() }
+    return AssetSlotStatus(
+      mode = slotObj.optString("mode", fallbackMode),
+      message = slotObj.optString("message", ""),
+      error = errRaw,
+    )
   }
 
   @JavascriptInterface
@@ -31,6 +49,7 @@ class HorizonWebBridge(
       val percent = obj.optInt("percent", 0).coerceIn(0, 100)
       val stage = obj.optString("stage", "LOADING")
       val detail = obj.optString("detail", "")
+
       val modesObj = obj.optJSONObject("assetModes")
       val modes = if (modesObj != null) {
         AssetModes(
@@ -38,8 +57,36 @@ class HorizonWebBridge(
           car = modesObj.optString("car", "procedural"),
           driver = modesObj.optString("driver", "procedural"),
           sky = modesObj.optString("sky", "procedural"),
-        )
-      } else null
+        ).also { lastModes = it }
+      } else {
+        lastModes
+      }
+
+      val statusesObj = obj.optJSONObject("assetStatuses")
+      val statuses = if (statusesObj != null) {
+        AssetStatusMap(
+          map = parseSlotStatus(statusesObj, "map", modes.map),
+          car = parseSlotStatus(statusesObj, "car", modes.car),
+          driver = parseSlotStatus(statusesObj, "driver", modes.driver),
+          sky = parseSlotStatus(statusesObj, "sky", modes.sky),
+        ).also { lastStatuses = it }
+      } else {
+        lastStatuses
+      }
+
+      val warningsArr = obj.optJSONArray("warnings")
+      val warnings = if (warningsArr != null) {
+        buildList {
+          for (i in 0 until warningsArr.length()) {
+            val item = warningsArr.optString(i, "")
+            if (item.isNotBlank()) add(item)
+          }
+        }.also { lastWarnings = it }
+      } else if (stage == "DECODERS" || stage == "CONNECTING") {
+        emptyList<String>().also { lastWarnings = it }
+      } else {
+        lastWarnings
+      }
 
       val isFinished = stage == "READY" && percent >= 100
       mainHandler.post {
@@ -50,7 +97,9 @@ class HorizonWebBridge(
             stage = stage,
             detail = detail,
             errorMessage = null,
-            assetModes = modes ?: AssetModes(),
+            assetModes = modes,
+            assetStatuses = statuses,
+            assetWarnings = warnings,
           )
         )
       }

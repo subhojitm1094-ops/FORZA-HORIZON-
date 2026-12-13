@@ -105,6 +105,13 @@ class HorizonForestEngine {
     this.cameraModeIndex = 0; // CHASE
     this.headlightsOn = true;
     this.assetModes = { map: 'procedural', car: 'procedural', driver: 'procedural', sky: 'procedural' };
+    this.assetStatuses = {
+      map: { mode: 'procedural', message: 'Built-in procedural forest', error: null },
+      car: { mode: 'procedural', message: 'Built-in procedural hero car', error: null },
+      driver: { mode: 'procedural', message: 'Built-in procedural driver', error: null },
+      sky: { mode: 'procedural', message: 'Procedural twilight HDRI sky', error: null },
+    };
+    this.assetWarnings = [];
 
     this.worldContainer = new THREE.Group();
     this.carContainer = new THREE.Group();
@@ -171,6 +178,8 @@ class HorizonForestEngine {
       { allowRemoteRelease }
     );
     this.assetModes = loaded.modes;
+    this.assetStatuses = loaded.statuses || this.assetStatuses;
+    this.assetWarnings = Array.isArray(loaded.warnings) ? [...loaded.warnings] : [];
 
     // 1. Sky / HDRI Environment -> PMREM
     if (loaded.skyUrl) {
@@ -178,12 +187,27 @@ class HorizonForestEngine {
         percent: 85,
         stage: 'ENVIRONMENT',
         detail: 'Baking PMREM sky reflections...',
+        assetModes: this.assetModes,
+        assetStatuses: this.assetStatuses,
+        warnings: this.assetWarnings,
       });
       try {
         await this.environment.loadCustomSky(loaded.skyUrl);
+        this.assetStatuses.sky = {
+          mode: this.assetModes.sky,
+          message: 'Loaded custom HDRI / Sky environment',
+          error: null,
+        };
       } catch (err) {
+        const reason = err?.message || 'Unsupported sky asset';
         console.warn('[HorizonEngine] Custom sky failed, using procedural twilight sky:', err);
         this.assetModes.sky = 'procedural';
+        this.assetStatuses.sky = {
+          mode: 'procedural',
+          message: 'Using procedural twilight sky',
+          error: `Sky load failed: ${reason}`,
+        };
+        this.assetWarnings.push(`Sky / HDRI failed (${reason}) — using procedural sky`);
         this.environment.clearCustomSky();
       }
     } else {
@@ -315,8 +339,12 @@ class HorizonForestEngine {
     notifyAndroid('onLoadProgress', {
       percent: 100,
       stage: 'READY',
-      detail: 'Horizon Forest: Neon Overdrive Ready',
+      detail: this.assetWarnings.length > 0
+        ? `Ready (${this.assetWarnings.length} fallback notice)`
+        : 'Horizon Forest: Neon Overdrive Ready',
       assetModes: this.assetModes,
+      assetStatuses: this.assetStatuses,
+      warnings: this.assetWarnings,
     });
   }
 

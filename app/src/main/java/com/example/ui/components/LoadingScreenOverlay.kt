@@ -156,11 +156,17 @@ fun LoadingScreenOverlay(
             Row(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.weight(1f),
             ) {
+              val isFallbackStage = loadingState.stage.equals("FALLBACK", ignoreCase = true)
               Text(
                 text = loadingState.stage.uppercase(),
                 style = MaterialTheme.typography.labelLarge,
-                color = if (loadingState.errorMessage != null) CrimsonBrake else NeonCyan,
+                color = when {
+                  loadingState.errorMessage != null -> CrimsonBrake
+                  isFallbackStage -> NeonAmber
+                  else -> NeonCyan
+                },
               )
               Text(
                 text = "•",
@@ -170,8 +176,8 @@ fun LoadingScreenOverlay(
               Text(
                 text = loadingState.detail.ifBlank { stringResource(id = R.string.loading_initializing) },
                 style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary,
-                maxLines = 1,
+                color = if (isFallbackStage) NeonAmber else TextSecondary,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
               )
             }

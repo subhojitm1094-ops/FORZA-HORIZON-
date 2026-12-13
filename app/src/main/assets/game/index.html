@@ -78,9 +78,11 @@
   </div>
   <script type="module">
     window.addEventListener('error', (event) => {
-      console.error('[HorizonForest] Uncaught error:', event.message);
+      const msg = String(event.message || '');
+      if (!msg || msg === 'Script error.') return;
+      console.error('[HorizonForest] Uncaught error:', msg);
       if (window.AndroidBridge && window.AndroidBridge.onEngineError) {
-        window.AndroidBridge.onEngineError(String(event.message || 'Unknown WebGL error'));
+        window.AndroidBridge.onEngineError(msg);
       }
     });
     window.addEventListener('unhandledrejection', (event) => {
@@ -90,20 +92,20 @@
         window.AndroidBridge.onEngineError(msg);
       }
     });
-    import('./js/engine.js').then((mod) => {
-      mod.bootHorizonEngine();
-    }).catch((err) => {
-      console.error('[HorizonForest] Module import failure:', err);
-      const el = document.getElementById('error-fallback');
-      const detail = document.getElementById('error-detail');
-      if (el && detail) {
-        detail.textContent = 'Could not load Three.js modules: ' + (err.message || err);
-        el.style.display = 'flex';
-      }
-      if (window.AndroidBridge && window.AndroidBridge.onEngineError) {
-        window.AndroidBridge.onEngineError('Module import error: ' + (err.message || err));
-      }
-    });
+    import('./js/engine.js')
+      .then((mod) => mod.bootHorizonEngine())
+      .catch((err) => {
+        console.error('[HorizonForest] Engine bootstrap failure:', err);
+        const el = document.getElementById('error-fallback');
+        const detail = document.getElementById('error-detail');
+        if (el && detail) {
+          detail.textContent = 'Could not initialize 3D engine: ' + (err?.message || err);
+          el.style.display = 'flex';
+        }
+        if (window.AndroidBridge && window.AndroidBridge.onEngineError) {
+          window.AndroidBridge.onEngineError('Engine startup error: ' + (err?.message || err));
+        }
+      });
   </script>
 </body>
 </html>

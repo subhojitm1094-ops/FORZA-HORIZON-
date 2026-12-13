@@ -59,6 +59,32 @@ class LocalAssetInterceptor(
     }
   }
 
+  fun clearGlbCache(): Int {
+    var deleted = 0
+    cacheDir.listFiles()?.forEach { file ->
+      if (file.delete()) deleted++
+    }
+    Log.i(TAG, "Cleared $deleted cached GLB file(s) from ${cacheDir.absolutePath}")
+    return deleted
+  }
+
+  private fun isValidGlbFile(file: File): Boolean {
+    if (!file.exists() || file.length() < 1024L) return false
+    return try {
+      FileInputStream(file).use { fis ->
+        val header = ByteArray(4)
+        val n = fis.read(header)
+        n == 4 &&
+          header[0] == 'g'.code.toByte() &&
+          header[1] == 'l'.code.toByte() &&
+          header[2] == 'T'.code.toByte() &&
+          header[3] == 'F'.code.toByte()
+      }
+    } catch (_: Exception) {
+      false
+    }
+  }
+
   override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
     val didCrash = detail?.didCrash() ?: true
     Log.e(TAG, "WebView renderer process gone (didCrash=$didCrash). Triggering safe recovery.")
@@ -116,7 +142,7 @@ class LocalAssetInterceptor(
       "Access-Control-Allow-Origin" to "*",
       "Access-Control-Allow-Methods" to "GET, HEAD, OPTIONS",
       "Access-Control-Allow-Headers" to "*",
-      "Access-Control-Expose-Headers" to "Content-Length, Content-Type, X-Horizon-Source",
+      "Access-Control-Expose-Headers" to "Content-Length, Content-Type, X-Horizon-Source, X-Horizon-Error",
     )
 
     if (method.equals("OPTIONS", ignoreCase = true)) {
@@ -134,14 +160,19 @@ class LocalAssetInterceptor(
     val mime = guessMimeType(urlStr)
     val cachedFile = File(cacheDir, "${sha256(urlStr)}.glb")
 
-    // Fast path: serve from local disk cache if complete file already downloaded
-    if (cachedFile.exists() && cachedFile.length() > 1024L) {
-      corsHeaders["Content-Length"] = cachedFile.length().toString()
-      corsHeaders["X-Horizon-Source"] = "disk-cache"
-      return if (isHead) {
-        WebResourceResponse(mime, null, 200, "OK", corsHeaders, ByteArrayInputStream(ByteArray(0)))
+    // Fast path: serve from local disk cache if complete & valid GLB magic header verified
+    if (cachedFile.exists()) {
+      if (isValidGlbFile(cachedFile)) {
+        corsHeaders["Content-Length"] = cachedFile.length().toString()
+        corsHeaders["X-Horizon-Source"] = "disk-cache"
+        return if (isHead) {
+          WebResourceResponse(mime, null, 200, "OK", corsHeaders, ByteArrayInputStream(ByteArray(0)))
+        } else {
+          WebResourceResponse(mime, null, 200, "OK", corsHeaders, FileInputStream(cachedFile))
+        }
       } else {
-        WebResourceResponse(mime, null, 200, "OK", corsHeaders, FileInputStream(cachedFile))
+        Log.w(TAG, "Evicting invalid/corrupted GLB cache file: ${cachedFile.name}")
+        cachedFile.delete()
       }
     }
 
@@ -155,8 +186,11 @@ class LocalAssetInterceptor(
       val conn = openFollowedConnection(urlStr, "GET")
       val code = conn.responseCode
       if (code !in 200..299) {
+        val statusMsg = conn.responseMessage?.takeIf { it.isNotBlank() } ?: "Error"
         conn.disconnect()
-        return offlineResponse(code, corsHeaders)
+        val detail = formatHttpFailure(code, statusMsg)
+        Log.w(TAG, "Remote HTTP failure for $urlStr: $detail")
+        return offlineResponse(code, detail, corsHeaders)
       }
 
       val contentLength = conn.contentLengthLong
@@ -171,11 +205,13 @@ class LocalAssetInterceptor(
         tempFile = File(cacheDir, "${sha256(urlStr)}.tmp"),
         finalFile = cachedFile,
         expectedLength = contentLength,
+        validator = ::isValidGlbFile,
       )
       WebResourceResponse(mime, null, 200, "OK", corsHeaders, stream)
     } catch (e: Exception) {
-      Log.w(TAG, "Remote stream failed for $urlStr: ${e.message}")
-      offlineResponse(503, corsHeaders)
+      val reason = formatNetworkException(e)
+      Log.w(TAG, "Remote stream failed for $urlStr: $reason (${e.message})")
+      offlineResponse(503, reason, corsHeaders)
     }
   }
 
@@ -205,6 +241,7 @@ class LocalAssetInterceptor(
       val code = rangeConn.responseCode
       val contentRange = rangeConn.getHeaderField("Content-Range")
       val fallbackLen = rangeConn.contentLengthLong
+      val statusMsg = rangeConn.responseMessage?.takeIf { it.isNotBlank() } ?: "Error"
       rangeConn.disconnect()
 
       if (code in 200..299) {
@@ -213,11 +250,12 @@ class LocalAssetInterceptor(
         corsHeaders["X-Horizon-Source"] = "github-release"
         WebResourceResponse(mime, null, 200, "OK", corsHeaders, ByteArrayInputStream(ByteArray(0)))
       } else {
-        offlineResponse(code, corsHeaders)
+        offlineResponse(code, formatHttpFailure(code, statusMsg), corsHeaders)
       }
     } catch (e: Exception) {
-      Log.w(TAG, "Remote probe offline for $urlStr: ${e.message}")
-      offlineResponse(503, corsHeaders)
+      val reason = formatNetworkException(e)
+      Log.w(TAG, "Remote probe offline for $urlStr: $reason (${e.message})")
+      offlineResponse(503, reason, corsHeaders)
     }
   }
 
@@ -228,15 +266,36 @@ class LocalAssetInterceptor(
     return header.substring(slashIdx + 1).trim().toLongOrNull()
   }
 
-  private fun offlineResponse(code: Int, headers: Map<String, String>): WebResourceResponse {
+  private fun formatHttpFailure(code: Int, statusMessage: String): String = when (code) {
+    404 -> "HTTP 404 Not Found on GitHub Release V1.0.0"
+    403 -> "HTTP 403 Access Denied by GitHub Release CDN"
+    429 -> "HTTP 429 Rate Limited by GitHub"
+    in 500..599 -> "HTTP $code GitHub Server Error"
+    else -> "HTTP $code $statusMessage"
+  }
+
+  private fun formatNetworkException(e: Exception): String = when (e) {
+    is java.net.UnknownHostException -> "Offline or DNS unreachable"
+    is java.net.SocketTimeoutException -> "Connection timed out"
+    is javax.net.ssl.SSLException -> "TLS/SSL handshake failed"
+    else -> e.message?.take(90)?.takeIf { it.isNotBlank() } ?: "Network unavailable"
+  }
+
+  private fun offlineResponse(
+    code: Int,
+    reason: String,
+    headers: MutableMap<String, String>,
+  ): WebResourceResponse {
     val safeCode = if (code in 400..599) code else 503
+    val sanitizedReason = reason.replace("\r", " ").replace("\n", " ").trim()
+    headers["X-Horizon-Error"] = sanitizedReason
     return WebResourceResponse(
       "text/plain",
       "UTF-8",
       safeCode,
       "Remote Unavailable",
       headers,
-      ByteArrayInputStream(ByteArray(0)),
+      ByteArrayInputStream(sanitizedReason.toByteArray(Charsets.UTF_8)),
     )
   }
 
@@ -283,6 +342,7 @@ class LocalAssetInterceptor(
     private val tempFile: File,
     private val finalFile: File,
     private val expectedLength: Long,
+    private val validator: (File) -> Boolean,
   ) : FilterInputStream(upstream) {
     private var fileOut: BufferedOutputStream? = try {
       BufferedOutputStream(FileOutputStream(tempFile), CACHE_BUFFER_BYTES)
@@ -344,7 +404,7 @@ class LocalAssetInterceptor(
         fileOut = null
 
         val complete = reachedEof && (expectedLength <= 0L || bytesReadTotal >= expectedLength)
-        if (complete && tempFile.exists() && bytesReadTotal > 1024L) {
+        if (complete && tempFile.exists() && bytesReadTotal > 1024L && validator(tempFile)) {
           if (finalFile.exists()) finalFile.delete()
           tempFile.renameTo(finalFile)
         } else {

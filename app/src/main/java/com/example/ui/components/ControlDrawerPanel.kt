@@ -47,16 +47,20 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.WarningAmber
 import com.example.R
 import com.example.model.AntiAliasingMode
 import com.example.model.AssetModes
 import com.example.model.AssetSlot
+import com.example.model.AssetSlotStatus
+import com.example.model.AssetStatusMap
 import com.example.model.AtmospherePreset
 import com.example.model.ControlDrawerTab
 import com.example.model.DriverSeatOffset
 import com.example.model.GraphicsConfig
 import com.example.model.ImportedAssetInfo
 import com.example.model.PerformancePreset
+import com.example.ui.theme.CrimsonBrake
 import com.example.ui.theme.MidnightForestBg
 import com.example.ui.theme.NeonAmber
 import com.example.ui.theme.NeonCyan
@@ -75,6 +79,7 @@ fun ControlDrawerPanel(
   graphicsConfig: GraphicsConfig,
   importedAssets: Map<AssetSlot, ImportedAssetInfo>,
   activeModes: AssetModes,
+  assetStatuses: AssetStatusMap,
   driverSeatOffset: DriverSeatOffset,
   onSelectTab: (ControlDrawerTab) -> Unit,
   onClose: () -> Unit,
@@ -88,6 +93,7 @@ fun ControlDrawerPanel(
   onPickAsset: (AssetSlot) -> Unit,
   onClearAsset: (AssetSlot) -> Unit,
   onReloadScene: () -> Unit,
+  onClearCacheAndReload: () -> Unit,
   onUpdateSeatOffset: (Float, Float, Float) -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -331,11 +337,29 @@ fun ControlDrawerPanel(
                 color = TextSecondary,
               )
 
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(MidnightForestBg)
+                  .border(1.dp, NeonCyan.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                  .padding(horizontal = 10.dp, vertical = 6.dp),
+              ) {
+                Text(
+                  text = stringResource(id = R.string.asset_release_repo),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = NeonCyan,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+
               AssetSlotCard(
                 title = stringResource(id = R.string.asset_slot_map),
                 slot = AssetSlot.MAP,
                 imported = importedAssets[AssetSlot.MAP],
                 activeMode = activeModes.map,
+                slotStatus = assetStatuses.forSlot(AssetSlot.MAP),
                 onPick = { onPickAsset(AssetSlot.MAP) },
                 onClear = { onClearAsset(AssetSlot.MAP) },
               )
@@ -344,6 +368,7 @@ fun ControlDrawerPanel(
                 slot = AssetSlot.CAR,
                 imported = importedAssets[AssetSlot.CAR],
                 activeMode = activeModes.car,
+                slotStatus = assetStatuses.forSlot(AssetSlot.CAR),
                 onPick = { onPickAsset(AssetSlot.CAR) },
                 onClear = { onClearAsset(AssetSlot.CAR) },
               )
@@ -352,6 +377,7 @@ fun ControlDrawerPanel(
                 slot = AssetSlot.DRIVER,
                 imported = importedAssets[AssetSlot.DRIVER],
                 activeMode = activeModes.driver,
+                slotStatus = assetStatuses.forSlot(AssetSlot.DRIVER),
                 onPick = { onPickAsset(AssetSlot.DRIVER) },
                 onClear = { onClearAsset(AssetSlot.DRIVER) },
               )
@@ -360,6 +386,7 @@ fun ControlDrawerPanel(
                 slot = AssetSlot.SKY,
                 imported = importedAssets[AssetSlot.SKY],
                 activeMode = activeModes.sky,
+                slotStatus = assetStatuses.forSlot(AssetSlot.SKY),
                 onPick = { onPickAsset(AssetSlot.SKY) },
                 onClear = { onClearAsset(AssetSlot.SKY) },
               )
@@ -385,6 +412,31 @@ fun ControlDrawerPanel(
                 Text(
                   text = stringResource(id = R.string.asset_action_reload).uppercase(),
                   style = MaterialTheme.typography.labelLarge,
+                )
+              }
+
+              Button(
+                onClick = onClearCacheAndReload,
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = SlateElevated,
+                  contentColor = NeonAmber,
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(48.dp)
+                  .border(1.dp, NeonAmber.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                  .testTag("clear_glb_cache_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.DeleteOutline,
+                  contentDescription = null,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Text(
+                  text = stringResource(id = R.string.asset_action_clear_cache).uppercase(),
+                  style = MaterialTheme.typography.labelMedium,
                 )
               }
             }
@@ -473,15 +525,24 @@ private fun AssetSlotCard(
   slot: AssetSlot,
   imported: ImportedAssetInfo?,
   activeMode: String,
+  slotStatus: AssetSlotStatus,
   onPick: () -> Unit,
   onClear: () -> Unit,
 ) {
+  val hasError = !slotStatus.error.isNullOrBlank()
+  val borderColor = when {
+    hasError -> CrimsonBrake.copy(alpha = 0.65f)
+    imported != null -> NeonCyan.copy(alpha = 0.55f)
+    activeMode == "github-release" || activeMode == "cached-release" -> PineEmerald.copy(alpha = 0.45f)
+    else -> SlateBorder
+  }
+
   Column(
     modifier = Modifier
       .fillMaxWidth()
       .clip(RoundedCornerShape(12.dp))
       .background(SlateElevated)
-      .border(1.dp, if (imported != null) NeonCyan.copy(alpha = 0.55f) else SlateBorder, RoundedCornerShape(12.dp))
+      .border(1.dp, borderColor, RoundedCornerShape(12.dp))
       .padding(12.dp),
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
@@ -502,17 +563,23 @@ private fun AssetSlotCard(
         modifier = Modifier
           .clip(RoundedCornerShape(6.dp))
           .background(
-            when (activeMode) {
-              "user", "bundled", "github-release", "cached-release" -> PineEmerald.copy(alpha = 0.22f)
+            when {
+              hasError -> CrimsonBrake.copy(alpha = 0.22f)
+              activeMode in listOf("user", "bundled", "github-release", "cached-release") ->
+                PineEmerald.copy(alpha = 0.22f)
               else -> NeonAmber.copy(alpha = 0.18f)
             },
           )
           .padding(horizontal = 6.dp, vertical = 2.dp),
       ) {
         Text(
-          text = activeMode.uppercase(),
+          text = if (hasError) "FALLBACK" else activeMode.uppercase(),
           style = MaterialTheme.typography.labelSmall,
-          color = if (activeMode == "procedural") NeonAmber else PineEmerald,
+          color = when {
+            hasError -> CrimsonBrake
+            activeMode == "procedural" -> NeonAmber
+            else -> PineEmerald
+          },
         )
       }
     }
@@ -525,6 +592,40 @@ private fun AssetSlotCard(
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
     )
+
+    if (hasError) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(8.dp))
+          .background(CrimsonBrake.copy(alpha = 0.12f))
+          .padding(horizontal = 8.dp, vertical = 5.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.WarningAmber,
+          contentDescription = "Model load error",
+          tint = CrimsonBrake,
+          modifier = Modifier.size(15.dp),
+        )
+        Text(
+          text = "${slotStatus.error} — procedural fallback active",
+          style = MaterialTheme.typography.labelSmall,
+          color = CrimsonBrake,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    } else if (slotStatus.message.isNotBlank()) {
+      Text(
+        text = slotStatus.message,
+        style = MaterialTheme.typography.labelSmall,
+        color = if (activeMode == "procedural") TextMuted else PineEmerald,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
 
     Row(
       horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -539,7 +640,7 @@ private fun AssetSlotCard(
         shape = RoundedCornerShape(8.dp),
         modifier = Modifier
           .weight(1f)
-          .height(42.dp)
+          .height(48.dp)
           .testTag("pick_asset_${slot.endpointKey}"),
       ) {
         Icon(
@@ -555,7 +656,7 @@ private fun AssetSlotCard(
         IconButton(
           onClick = onClear,
           modifier = Modifier
-            .size(42.dp)
+            .size(48.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(MidnightForestBg)
             .testTag("clear_asset_${slot.endpointKey}"),

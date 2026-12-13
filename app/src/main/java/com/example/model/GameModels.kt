@@ -33,6 +33,26 @@ data class AssetModes(
   val sky: String = "procedural",
 )
 
+data class AssetSlotStatus(
+  val mode: String = "procedural",
+  val message: String = "",
+  val error: String? = null,
+)
+
+data class AssetStatusMap(
+  val map: AssetSlotStatus = AssetSlotStatus(),
+  val car: AssetSlotStatus = AssetSlotStatus(),
+  val driver: AssetSlotStatus = AssetSlotStatus(),
+  val sky: AssetSlotStatus = AssetSlotStatus(),
+) {
+  fun forSlot(slot: AssetSlot): AssetSlotStatus = when (slot) {
+    AssetSlot.MAP -> map
+    AssetSlot.CAR -> car
+    AssetSlot.DRIVER -> driver
+    AssetSlot.SKY -> sky
+  }
+}
+
 data class LoadingState(
   val isLoading: Boolean = true,
   val percent: Int = 2,
@@ -40,6 +60,8 @@ data class LoadingState(
   val detail: String = "Initializing WebGL2 & Three.js Pipeline...",
   val errorMessage: String? = null,
   val assetModes: AssetModes = AssetModes(),
+  val assetStatuses: AssetStatusMap = AssetStatusMap(),
+  val assetWarnings: List<String> = emptyList(),
 )
 
 data class TelemetryState(

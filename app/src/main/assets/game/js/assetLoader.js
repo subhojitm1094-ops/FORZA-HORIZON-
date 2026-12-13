@@ -35,8 +35,8 @@ async function probeUrl(url, timeoutMs = 8000) {
  * Resolves asset priority order:
  * 1. User-imported local file (/user-assets/{slot})
  * 2. Bundled APK asset (/assets/...)
- * 3. Official GitHub Release V1.0.0 streaming URL (unless safeModeProcedural is active)
- * 4. Offline procedural fallback
+ * 3. Direct GitHub Release V1.0.0 streaming URL (unless safeModeProcedural is active)
+ * 4. Procedural fallback (only if a URL fails, is offline, or skipped)
  */
 async function resolveAssetSource(slot, allowRemoteRelease = true) {
   // Priority 1: User-selected override from Android SAF
@@ -61,21 +61,22 @@ async function resolveAssetSource(slot, allowRemoteRelease = true) {
     return { source: 'bundled', ...bundledProbe };
   }
 
-  // Priority 3: Official GitHub Release streaming URL
+  // Priority 3: Direct official GitHub Release V1.0.0 URL (on-device cache + streaming handled natively)
   if (allowRemoteRelease) {
     const remoteUrl = ASSET_MANIFEST.remoteReleaseEndpoints[slot];
     if (remoteUrl) {
-      const remoteProbe = await probeUrl(remoteUrl, 10000);
-      if (remoteProbe.exists) {
-        return {
-          source: remoteProbe.cached ? 'cached-release' : 'github-release',
-          ...remoteProbe,
-        };
-      }
+      return {
+        exists: true,
+        source: 'github-release',
+        url: remoteUrl,
+        bytes: 0,
+        contentType: 'model/gltf-binary',
+        cached: false,
+      };
     }
   }
 
-  // Priority 4: Offline / Safe-Mode procedural fallback
+  // Priority 4: Safe-Mode procedural fallback
   return { exists: false, source: 'procedural', url: null, bytes: 0 };
 }
 
@@ -163,37 +164,61 @@ export class HorizonAssetLoader {
 
   async ensureDecodersReady() {
     if (!this._meshoptReady) {
-      await MeshoptDecoder.ready;
-      this.gltfLoader.setMeshoptDecoder(MeshoptDecoder);
-      this._meshoptReady = true;
+      try {
+        await MeshoptDecoder.ready;
+        this.gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+        this._meshoptReady = true;
+      } catch (err) {
+        console.warn('[HorizonAssetLoader] MeshoptDecoder init warning:', err?.message || err);
+      }
     }
   }
 
   /**
-   * Streams a GLB via fetch + ReadableStream with stall watchdog and instant user-cancel support,
-   * then parses the ArrayBuffer directly through GLTFLoader.parse (with Draco + Meshopt).
+   * Streams a GLB via fetch + ReadableStream with single-buffer pre-allocation (halving peak
+   * mobile RAM for 120–150MB GLBs), stall watchdog, GLB magic-header check, and clear error reporting.
    */
   async loadGLB(url, expectedBytes, onProgress) {
     const controller = new AbortController();
+    let stallTimedOut = false;
     let stallTimer = null;
-    const resetStallWatchdog = () => {
+    const resetStallWatchdog = (ms = 45000) => {
       if (stallTimer) clearTimeout(stallTimer);
-      stallTimer = setTimeout(() => controller.abort(), 30000);
+      stallTimer = setTimeout(() => {
+        stallTimedOut = true;
+        controller.abort();
+      }, ms);
     };
 
-    resetStallWatchdog();
+    resetStallWatchdog(45000);
     try {
       const response = await fetch(url, { signal: controller.signal });
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
+        const nativeErr = response.headers.get('x-horizon-error');
+        let bodyErr = '';
+        if (!nativeErr) {
+          try {
+            bodyErr = (await response.text()).trim().slice(0, 120);
+          } catch (_) {
+            bodyErr = '';
+          }
+        }
+        const reason = nativeErr && nativeErr.trim().length > 0
+          ? nativeErr.trim()
+          : (bodyErr || `HTTP ${response.status} ${response.statusText || 'Error'}`.trim());
+        throw new Error(reason);
       }
 
-      const contentLength = parseInt(response.headers.get('content-length') || '0', 10) || expectedBytes || 0;
+      const sourceHeader = response.headers.get('x-horizon-source') || '';
+      const headerLength = parseInt(response.headers.get('content-length') || '0', 10) || 0;
+      const contentLength = headerLength || expectedBytes || 0;
       let buffer;
 
       if (response.body && typeof response.body.getReader === 'function') {
         const reader = response.body.getReader();
-        const chunks = [];
+        // Pre-allocate exact buffer when Content-Length is known to avoid 2x RAM spike during chunk merge
+        let directBuffer = headerLength > 0 ? new Uint8Array(headerLength) : null;
+        let chunks = directBuffer ? null : [];
         let received = 0;
 
         while (true) {
@@ -203,45 +228,100 @@ export class HorizonAssetLoader {
           }
           const { done, value } = await reader.read();
           if (done) break;
-          resetStallWatchdog();
-          chunks.push(value);
-          received += value.byteLength;
+          resetStallWatchdog(35000);
+
+          if (directBuffer) {
+            if (received + value.byteLength <= directBuffer.byteLength) {
+              directBuffer.set(value, received);
+              received += value.byteLength;
+            } else {
+              // Server sent more bytes than Content-Length — seamlessly switch to chunked growth
+              chunks = [directBuffer.subarray(0, received), value];
+              directBuffer = null;
+              received += value.byteLength;
+            }
+          } else {
+            chunks.push(value);
+            received += value.byteLength;
+          }
+
           if (onProgress) {
             const ratio = contentLength > 0
               ? Math.min(1, received / contentLength)
               : Math.min(0.95, 1 - Math.exp(-received / (45 * 1024 * 1024)));
-            onProgress(ratio, received, contentLength);
+            onProgress(ratio, received, contentLength, sourceHeader);
           }
         }
 
-        // Assemble contiguous buffer and immediately drop chunk references for GC
-        const merged = new Uint8Array(received);
-        let offset = 0;
-        for (let i = 0; i < chunks.length; i++) {
-          merged.set(chunks[i], offset);
-          offset += chunks[i].byteLength;
-          chunks[i] = null;
+        if (directBuffer) {
+          buffer = received === directBuffer.byteLength
+            ? directBuffer.buffer
+            : directBuffer.buffer.slice(0, received);
+          directBuffer = null;
+        } else {
+          const merged = new Uint8Array(received);
+          let offset = 0;
+          for (let i = 0; i < chunks.length; i++) {
+            merged.set(chunks[i], offset);
+            offset += chunks[i].byteLength;
+            chunks[i] = null;
+          }
+          buffer = merged.buffer;
         }
-        buffer = merged.buffer;
       } else {
         buffer = await response.arrayBuffer();
-        if (onProgress) onProgress(1, buffer.byteLength, buffer.byteLength);
+        if (onProgress) onProgress(1, buffer.byteLength, buffer.byteLength, sourceHeader);
       }
 
       if (stallTimer) clearTimeout(stallTimer);
 
-      return await new Promise((resolve, reject) => {
-        this.gltfLoader.parse(buffer, '', resolve, reject);
+      // Verify GLB binary magic header ('glTF' = 0x46546C67 little-endian) before Three.js parse
+      if (!buffer || buffer.byteLength < 12) {
+        throw new Error('Downloaded file is empty or truncated');
+      }
+      const magic = new DataView(buffer, 0, 4).getUint32(0, true);
+      if (magic !== 0x46546C67) {
+        throw new Error('Invalid GLB file header (expected binary glTF)');
+      }
+
+      const byteLength = buffer.byteLength;
+      const gltf = await new Promise((resolve, reject) => {
+        try {
+          this.gltfLoader.parse(buffer, '', resolve, (parseErr) => {
+            const msg = parseErr?.message || String(parseErr || 'Invalid GLB data');
+            reject(new Error(`GLB parse failed: ${msg}`));
+          });
+        } catch (syncErr) {
+          const msg = syncErr?.message || String(syncErr || 'Parser exception');
+          reject(new Error(`GLB parse failed: ${msg}`));
+        }
       });
+
+      return {
+        gltf,
+        sourceHeader,
+        byteLength,
+      };
     } catch (err) {
       if (stallTimer) clearTimeout(stallTimer);
+      if (err?.message === 'SKIPPED_BY_USER') {
+        throw err;
+      }
+      if (stallTimedOut || err?.name === 'AbortError') {
+        throw new Error('Download timed out (connection stalled)');
+      }
+      if (err?.name === 'TypeError') {
+        throw new Error('Offline or network unreachable');
+      }
       throw err;
     }
   }
 
   /**
-   * Sequentially streams the real GitHub Release GLB models (or local overrides)
-   * with mobile GPU texture downscaling, falling back cleanly to procedural meshes when offline or skipped.
+   * Sequentially streams the direct GitHub Release V1.0.0 GLB models (or local overrides)
+   * with on-device caching and mobile GPU texture downscaling, falling back cleanly to
+   * procedural meshes only if a URL fails, is offline, or is skipped — while recording clear
+   * per-model status and failure messages for the UI.
    */
   async loadAllAvailableAssets(renderer, onStageProgress, { allowRemoteRelease = true } = {}) {
     this._skipRequested = false;
@@ -257,7 +337,7 @@ export class HorizonAssetLoader {
       percent: 8,
       stage: 'CONNECTING',
       detail: allowRemoteRelease
-        ? 'Connecting to GitHub Release V1.0.0 & local cache...'
+        ? 'Connecting directly to GitHub Release V1.0.0 & on-device cache...'
         : 'Preparing fast procedural mode...',
     });
 
@@ -285,6 +365,29 @@ export class HorizonAssetLoader {
         driver: driverSrc.source,
         sky: skySrc.source,
       },
+      statuses: {
+        map: {
+          mode: mapSrc.source,
+          message: mapSrc.exists ? 'Queued GitHub Release V1.0.0' : 'Procedural forest active',
+          error: null,
+        },
+        car: {
+          mode: carSrc.source,
+          message: carSrc.exists ? 'Queued GitHub Release V1.0.0' : 'Procedural hero car active',
+          error: null,
+        },
+        driver: {
+          mode: driverSrc.source,
+          message: driverSrc.exists ? 'Queued GitHub Release V1.0.0' : 'Procedural driver active',
+          error: null,
+        },
+        sky: {
+          mode: skySrc.source,
+          message: skySrc.exists ? 'Custom HDRI / Sky queued' : 'Procedural twilight HDRI sky',
+          error: null,
+        },
+      },
+      warnings: [],
     };
 
     const loadQueue = [];
@@ -303,6 +406,9 @@ export class HorizonAssetLoader {
         percent: 58,
         stage: allowRemoteRelease ? 'OFFLINE' : 'PROCEDURAL',
         detail: 'Activating high-craft procedural Horizon Forest...',
+        assetModes: result.modes,
+        assetStatuses: result.statuses,
+        warnings: result.warnings,
       });
       return result;
     }
@@ -313,33 +419,68 @@ export class HorizonAssetLoader {
     for (const item of loadQueue) {
       if (this._skipRequested) {
         result.modes[item.slot] = 'procedural';
+        result.statuses[item.slot] = {
+          mode: 'procedural',
+          message: 'Skipped by user — procedural fallback active',
+          error: null,
+        };
         continue;
       }
 
       const startPct = 10 + (completedWeight / totalWeight) * 74;
       const spanPct = (item.weight / totalWeight) * 74;
       try {
-        const sourceTag = item.src.source === 'cached-release' ? 'Cached' : 'Streaming';
         onStageProgress({
           percent: Math.round(startPct),
           stage: 'STREAMING',
-          detail: `${sourceTag} ${item.label}...`,
+          detail: `Loading ${item.label} from GitHub V1.0.0...`,
+          assetModes: result.modes,
+          assetStatuses: result.statuses,
+          warnings: result.warnings,
         });
 
-        const gltf = await this.loadGLB(item.src.url, item.src.bytes, (ratio, loaded, total) => {
-          const mbLoaded = (loaded / (1024 * 1024)).toFixed(1);
-          const mbTotal = total > 0 ? ` / ${(total / (1024 * 1024)).toFixed(1)} MB` : ' MB';
-          onStageProgress({
-            percent: Math.round(startPct + ratio * spanPct),
-            stage: 'STREAMING',
-            detail: `${item.label}: ${mbLoaded}${mbTotal}`,
-          });
-        });
+        const { gltf, sourceHeader, byteLength } = await this.loadGLB(
+          item.src.url,
+          item.src.bytes,
+          (ratio, loaded, total, headerSource) => {
+            const mbLoaded = (loaded / (1024 * 1024)).toFixed(1);
+            const mbTotal = total > 0 ? ` / ${(total / (1024 * 1024)).toFixed(1)} MB` : ' MB';
+            const prefix = headerSource === 'disk-cache' ? 'Cached' : 'Downloading';
+            onStageProgress({
+              percent: Math.round(startPct + ratio * spanPct),
+              stage: 'STREAMING',
+              detail: `${prefix} ${item.label}: ${mbLoaded}${mbTotal}`,
+              assetModes: result.modes,
+              assetStatuses: result.statuses,
+              warnings: result.warnings,
+            });
+          }
+        );
+
+        const resolvedMode = item.src.source === 'github-release' && sourceHeader === 'disk-cache'
+          ? 'cached-release'
+          : item.src.source;
+        const sizeMb = (byteLength / (1024 * 1024)).toFixed(1);
+        result.modes[item.slot] = resolvedMode;
+        result.statuses[item.slot] = {
+          mode: resolvedMode,
+          message: resolvedMode === 'cached-release'
+            ? `Loaded from on-device cache (${sizeMb} MB)`
+            : resolvedMode === 'github-release'
+              ? `Streamed & cached from GitHub V1.0.0 (${sizeMb} MB)`
+              : resolvedMode === 'user'
+                ? `Loaded local file (${sizeMb} MB)`
+                : `Loaded bundled GLB (${sizeMb} MB)`,
+          error: null,
+        };
 
         onStageProgress({
           percent: Math.round(startPct + spanPct),
           stage: 'OPTIMIZING',
           detail: `Optimizing ${item.label} textures for mobile GPU...`,
+          assetModes: result.modes,
+          assetStatuses: result.statuses,
+          warnings: result.warnings,
         });
         optimizeLoadedModelForMobile(gltf.scene, renderer, {
           maxDiffuseSize: item.maxDiffuse,
@@ -355,8 +496,33 @@ export class HorizonAssetLoader {
         if (item.slot === 'car') result.carGltf = gltf;
         if (item.slot === 'driver') result.driverGltf = gltf;
       } catch (err) {
-        console.warn(`[HorizonAssetLoader] Fallback to procedural for ${item.slot}:`, err?.message || err);
-        result.modes[item.slot] = 'procedural';
+        if (err?.message === 'SKIPPED_BY_USER') {
+          result.modes[item.slot] = 'procedural';
+          result.statuses[item.slot] = {
+            mode: 'procedural',
+            message: 'Skipped by user — procedural fallback active',
+            error: null,
+          };
+        } else {
+          const reason = err?.message || 'Unknown load error';
+          console.warn(`[HorizonAssetLoader] Fallback to procedural for ${item.slot}:`, reason);
+          result.modes[item.slot] = 'procedural';
+          result.statuses[item.slot] = {
+            mode: 'procedural',
+            message: 'Using procedural fallback',
+            error: `Failed: ${reason}`,
+          };
+          result.warnings.push(`${item.label} failed (${reason}) — procedural fallback active`);
+          onStageProgress({
+            percent: Math.round(startPct + spanPct),
+            stage: 'FALLBACK',
+            detail: `${item.label} failed (${reason}) — using procedural fallback`,
+            assetModes: result.modes,
+            assetStatuses: result.statuses,
+            warnings: result.warnings,
+          });
+          await new Promise((r) => setTimeout(r, 350));
+        }
       }
       completedWeight += item.weight;
     }

@@ -54,6 +54,9 @@ class HorizonViewModel : ViewModel() {
   private val _safeModeProcedural = MutableStateFlow(false)
   val safeModeProcedural: StateFlow<Boolean> = _safeModeProcedural.asStateFlow()
 
+  private val _isAssetWarningDismissed = MutableStateFlow(false)
+  val isAssetWarningDismissed: StateFlow<Boolean> = _isAssetWarningDismissed.asStateFlow()
+
   // Live touch input state
   private var throttleValue = 0f
   private var brakeValue = 0f
@@ -62,18 +65,13 @@ class HorizonViewModel : ViewModel() {
   private var handbrakePressed = false
   private var nitroPressed = false
 
-  private var lastKnownModes = AssetModes()
-
   val bridge = HorizonWebBridge(
     onProgressUpdate = { incoming ->
-      val resolvedModes = if (!incoming.isLoading) {
-        lastKnownModes = incoming.assetModes
-        incoming.assetModes
-      } else {
-        lastKnownModes
-      }
-      _loadingState.value = incoming.copy(assetModes = resolvedModes)
+      _loadingState.value = incoming
       if (!incoming.isLoading) {
+        if (incoming.assetWarnings.isNotEmpty()) {
+          _isAssetWarningDismissed.value = false
+        }
         pushGraphicsConfigToEngine()
       }
     },
@@ -110,6 +108,15 @@ class HorizonViewModel : ViewModel() {
 
   fun skipRemoteLoadingAndPlayNow() {
     bridge.skipRemoteLoading()
+  }
+
+  fun dismissAssetWarning() {
+    _isAssetWarningDismissed.value = true
+  }
+
+  fun openAssetsDrawer() {
+    _activeDrawerTab.value = ControlDrawerTab.ASSETS
+    _isControlPanelOpen.value = true
   }
 
   fun toggleFullscreen() {
@@ -269,14 +276,20 @@ class HorizonViewModel : ViewModel() {
 
   fun reloadSceneWithCurrentAssets() {
     _safeModeProcedural.value = false
+    _isAssetWarningDismissed.value = false
     _isControlPanelOpen.value = false
     _loadingState.value = LoadingState(
       isLoading = true,
       percent = 4,
       stage = "RELOADING",
-      detail = "Streaming updated 3D asset pipeline...",
+      detail = "Streaming GitHub Release V1.0.0 3D asset pipeline...",
       errorMessage = null,
     )
     bridge.reloadSceneAssets()
+  }
+
+  fun clearGlbCacheAndReload(context: Context) {
+    getOrCreateInterceptor(context).clearGlbCache()
+    reloadSceneWithCurrentAssets()
   }
 }
